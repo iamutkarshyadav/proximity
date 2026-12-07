@@ -1,116 +1,509 @@
 <!-- ==========================================================================
-     USER CHECK-IN UI // GROUND STAFF ATTENDANCE & LIVE SHIFT TRACKER
-     Linear / Apple Grade Modern Enterprise Interface (Zero Emojis, Zero Slop)
+     GROUND STAFF PORTAL // SEPARATED MENU & APPLE / LINEAR WORKSPACE
+     Zero Emojis · Zero Slop · Hairline Monochrome Surfaces + Tabular Numerals
      ========================================================================== -->
 
 <div id="view-user-dashboard" class="hidden">
-  
-  <!-- 1. Real-Time Live Workday Shift Tracker Widget -->
-  <div class="ui-card shift-tracker-card" id="user-shift-tracker-card">
-    <div class="card-header-row" style="margin-bottom: 0.25rem;">
-      <div class="card-header-left">
-        <div id="tracker-duty-title" class="tracker-title">Not Checked In</div>
-      </div>
-      <div id="tracker-duty-badge" class="badge-status checking">Off Duty</div>
-    </div>
+  <div class="user-shell">
 
-    <!-- Active Shift Stopwatch (Shown when ON_DUTY) -->
-    <div id="tracker-active-box" class="tracker-active-box hidden">
-      <div class="tracker-timer-wrap">
-        <div id="tracker-stopwatch" class="tracker-stopwatch">00:00:00</div>
+    <!-- DESKTOP LEFT NAVIGATION RAIL (>= 768px) -->
+    <aside class="user-sidebar" aria-label="Employee Navigation">
+      <div class="user-identity-card">
+        <div class="user-identity-eyebrow">GROUND STAFF</div>
+        <div id="user-nav-name" class="user-identity-name">Team Member</div>
+        <div class="user-identity-meta">
+          <span id="user-nav-code" class="mono-tag">--</span>
+          <span id="user-nav-store" class="store-tag">Store</span>
+        </div>
       </div>
-      <div class="tracker-meta-row">
-        <div class="tracker-meta-item">
-          <span class="meta-label">Checked In</span>
-          <span id="tracker-checkin-time" class="meta-val">--:--</span>
+
+      <nav class="user-side-nav">
+        <div class="user-nav-section-label">WORKSPACE</div>
+
+        <button type="button" id="user-nav-btn-punch" class="user-nav-item active" onclick="switchUserPortalTab('punch')">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <polyline points="12 7 12 12 15.5 14"></polyline>
+          </svg>
+          <span class="user-nav-label">Punch In / Out</span>
+          <span id="user-nav-duty-pill" class="nav-badge nav-badge-emerald hidden">ON</span>
+        </button>
+
+        <button type="button" id="user-nav-btn-history" class="user-nav-item" onclick="switchUserPortalTab('history')">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="17" rx="2"></rect>
+            <line x1="16" y1="2" x2="16" y2="6"></line>
+            <line x1="8" y1="2" x2="8" y2="6"></line>
+            <line x1="3" y1="10" x2="21" y2="10"></line>
+          </svg>
+          <span class="user-nav-label">Attendance History</span>
+          <span id="user-nav-history-badge" class="nav-badge nav-badge-rose hidden">0</span>
+        </button>
+
+        <button type="button" id="user-nav-btn-overtime" class="user-nav-item" onclick="switchUserPortalTab('overtime')">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="22 12 18 12 15 20 9 4 6 12 2 12"></polyline>
+          </svg>
+          <span class="user-nav-label">Overtime</span>
+          <span id="user-nav-ot-badge" class="nav-badge nav-badge-indigo hidden">+0m</span>
+        </button>
+
+        <div class="user-nav-section-label" style="margin-top: 0.65rem;">REQUESTS</div>
+
+        <button type="button" id="user-nav-btn-leaves" class="user-nav-item" onclick="switchUserPortalTab('leaves')">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="13" y2="17"></line>
+          </svg>
+          <span class="user-nav-label">Leaves</span>
+          <span id="user-nav-leave-badge" class="nav-badge nav-badge-amber hidden">0</span>
+        </button>
+
+        <button type="button" id="user-nav-btn-reg" class="user-nav-item" onclick="switchUserPortalTab('reg')">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 20h9"></path>
+            <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+          </svg>
+          <span class="user-nav-label">Regularise</span>
+          <span id="user-tab-token-pill" class="token-pill">10</span>
+        </button>
+      </nav>
+
+      <div class="user-sidebar-footer">
+        <button type="button" class="user-footer-btn" onclick="handleRefreshCurrentView()">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+          <span>Sync Data</span>
+        </button>
+        <button type="button" class="user-footer-btn" onclick="showAuthPromptManual()">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+          <span>Switch Account</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- MAIN VIEW STAGE -->
+    <section class="user-stage">
+
+      <!-- ================================================================
+           VIEW 1: PUNCH IN / OUT (LIVE SHIFT + GEOFENCE + SELFIE)
+           ================================================================ -->
+      <div id="user-tab-punch" class="user-pane">
+        <div class="pane-head">
+          <div>
+            <h1 class="pane-title">Shift &amp; Attendance Punch</h1>
+            <p class="pane-subtitle">9-hour target shift · Overtime activates at 9h 30m</p>
+          </div>
         </div>
-        <div class="tracker-meta-item">
-          <span class="meta-label">Store</span>
-          <span id="tracker-store-name" class="meta-val">--</span>
+
+        <div class="punch-split-grid">
+          <!-- Column A: Live Workday Tracker + 9h Progress -->
+          <div class="ui-card shift-tracker-card" id="user-shift-tracker-card" style="margin-bottom:0;">
+            <div class="card-header-row" style="margin-bottom: 0.35rem;">
+              <div class="card-header-left">
+                <div id="tracker-duty-title" class="tracker-title">Not Checked In</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.4rem;">
+                <span id="tracker-ot-badge" class="badge-shift-ot hidden">+0m OT</span>
+                <div id="tracker-duty-badge" class="badge-status checking">Off Duty</div>
+              </div>
+            </div>
+
+            <!-- 9-Hour Shift Progress Meter -->
+            <div class="progress-9h-box">
+              <div class="progress-9h-top">
+                <span id="tracker-9h-status-label" class="progress-9h-label">0h 00m of 9h 00m target</span>
+                <span id="tracker-9h-remaining-label" class="progress-9h-rem">9h 00m remaining</span>
+              </div>
+              <div class="progress-9h-track">
+                <div id="tracker-9h-progress-fill" class="progress-9h-fill" style="width: 0%;"></div>
+              </div>
+            </div>
+
+            <!-- Active Shift Stopwatch (Shown when ON_DUTY) -->
+            <div id="tracker-active-box" class="tracker-active-box hidden">
+              <div class="tracker-timer-wrap">
+                <div id="tracker-stopwatch" class="tracker-stopwatch">00:00:00</div>
+              </div>
+              <div class="tracker-meta-row">
+                <div class="tracker-meta-item">
+                  <span class="meta-label">Checked In</span>
+                  <span id="tracker-checkin-time" class="meta-val">--:--</span>
+                </div>
+                <div class="tracker-meta-item">
+                  <span class="meta-label">Store</span>
+                  <span id="tracker-store-name" class="meta-val">--</span>
+                </div>
+                <div class="tracker-meta-item" id="tracker-in-photo-wrap">
+                  <button type="button" id="btn-view-active-in-photo" class="btn-secondary btn-xs" onclick="handleViewActiveCheckInPhoto()">
+                    Entry Photo
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Completed Shift Summary (Shown when SHIFT_COMPLETED) -->
+            <div id="tracker-completed-box" class="tracker-completed-box hidden">
+              <div class="completed-metric-row">
+                <div class="completed-tile">
+                  <div class="completed-label">Today's Total</div>
+                  <div id="tracker-total-today-dur" class="completed-val text-green">0h 00m</div>
+                </div>
+                <div class="completed-tile">
+                  <div class="completed-label">Completed Shifts</div>
+                  <div id="tracker-shifts-count" class="completed-val">0</div>
+                </div>
+              </div>
+              <div id="tracker-today-shifts-list" class="tracker-mini-shifts"></div>
+            </div>
+
+            <!-- Quick Navigation Links -->
+            <div class="tracker-quick-links">
+              <button type="button" class="quick-link-chip" onclick="switchUserPortalTab('history')">View History</button>
+              <button type="button" class="quick-link-chip" onclick="switchUserPortalTab('overtime')">Overtime Log</button>
+              <button type="button" class="quick-link-chip" onclick="switchUserPortalTab('leaves')">Request Leave</button>
+            </div>
+          </div>
+
+          <!-- Column B: Geofence Verification + Selfie Punch -->
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row">
+              <div class="card-header-left">
+                <div id="store-title-label" class="card-heading">Locating Store...</div>
+              </div>
+              <span id="location-badge" class="badge-status checking">Checking location...</span>
+            </div>
+
+            <div class="segmented-toggle">
+              <button type="button" id="toggle-in" class="toggle-option active" onclick="setPunchType('CHECK_IN')">
+                Check In
+              </button>
+              <button type="button" id="toggle-out" class="toggle-option" onclick="setPunchType('CHECK_OUT')">
+                Check Out
+              </button>
+            </div>
+
+            <div class="camera-box">
+              <video id="camera-video" autoplay playsinline muted webkit-playsinline class="hidden"></video>
+              <img id="selfie-preview-img" class="hidden" alt="Verification Photo">
+              <input type="file" id="native-camera-input" accept="image/*" capture="user" style="display:none;" onchange="handleNativeCameraCapture(event)">
+              <div id="camera-placeholder" class="camera-placeholder">
+                <div class="camera-placeholder-text">Camera Ready</div>
+              </div>
+            </div>
+
+            <button type="button" id="btn-take-photo" class="btn-photo" onclick="triggerNativeCamera()">
+              Take Photo
+            </button>
+
+            <button type="button" id="btn-main-punch" class="btn-proceed" disabled onclick="handleProceedClick()">
+              Proceed to Check In
+            </button>
+
+            <div id="submission-loader" class="hidden" style="margin-top: 0.75rem; text-align: center; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary);">
+              Verifying location and saving photo...
+            </div>
+          </div>
         </div>
-        <div class="tracker-meta-item" id="tracker-in-photo-wrap">
-          <button type="button" id="btn-view-active-in-photo" class="btn-secondary btn-xs" onclick="handleViewActiveCheckInPhoto()">
-            View Entry Photo
+      </div>
+
+      <!-- ================================================================
+           VIEW 2: ATTENDANCE HISTORY (30-DAY LEDGER + FILTERS)
+           ================================================================ -->
+      <div id="user-tab-history" class="user-pane hidden">
+        <div class="pane-head">
+          <div>
+            <h1 class="pane-title">Attendance History</h1>
+            <p class="pane-subtitle">Last 30 days of verified store check-ins, shift compliance, and photos</p>
+          </div>
+        </div>
+
+        <div class="user-kpi-strip">
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Days Worked</span>
+            <span id="hist-stat-days" class="user-kpi-value">0</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">9H Shifts Met</span>
+            <span id="hist-stat-9h" class="user-kpi-value text-green">0</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Needs Action</span>
+            <span id="hist-stat-flagged" class="user-kpi-value">0</span>
+          </div>
+        </div>
+
+        <div class="ui-card">
+          <div class="history-toolbar">
+            <div class="filter-pill-group">
+              <button type="button" id="hist-filter-all" class="filter-chip active" onclick="setUserHistoryFilter('ALL')">All</button>
+              <button type="button" id="hist-filter-met9h" class="filter-chip" onclick="setUserHistoryFilter('MET_9H')">9H Met</button>
+              <button type="button" id="hist-filter-under9h" class="filter-chip" onclick="setUserHistoryFilter('UNDER_9H')">Under 9H</button>
+              <button type="button" id="hist-filter-incomplete" class="filter-chip" onclick="setUserHistoryFilter('INCOMPLETE')">Incomplete</button>
+            </div>
+          </div>
+
+          <div id="personal-history-list" class="card-list">
+            <div style="text-align: center; padding: 1.5rem; font-size: 0.82rem; color: var(--text-muted);">
+              Loading attendance history...
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================================================================
+           VIEW 3: OVERTIME LEDGER & CLAIMS
+           ================================================================ -->
+      <div id="user-tab-overtime" class="user-pane hidden">
+        <div class="pane-head">
+          <div>
+            <h1 class="pane-title">Overtime</h1>
+            <p class="pane-subtitle">Shifts reaching 9h 30m+ (570 min) qualify for overtime counted from 9h 00m</p>
+          </div>
+          <button type="button" class="btn-secondary btn-sm" onclick="openRegulariseWithPrefill('', 'OVERTIME_CLAIM')">
+            Raise OT Claim
           </button>
         </div>
-      </div>
-    </div>
 
-    <!-- Completed Shift Summary (Shown when SHIFT_COMPLETED) -->
-    <div id="tracker-completed-box" class="tracker-completed-box hidden">
-      <div class="completed-metric-row">
-        <div class="completed-tile">
-          <div class="completed-label">Today's Total</div>
-          <div id="tracker-total-today-dur" class="completed-val text-green">0h 00m</div>
+        <div class="user-kpi-strip">
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">OT Earned (30d)</span>
+            <span id="ot-stat-total" class="user-kpi-value text-indigo">0m</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Qualifying Days</span>
+            <span id="ot-stat-days" class="user-kpi-value">0</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Today's OT</span>
+            <span id="ot-stat-today" class="user-kpi-value">0m</span>
+          </div>
         </div>
-        <div class="completed-tile">
-          <div class="completed-label">Completed Shifts</div>
-          <div id="tracker-shifts-count" class="completed-val">0</div>
+
+        <div class="ot-split-grid">
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row" style="margin-bottom:0.75rem;">
+              <div class="card-heading">Qualifying Overtime Days</div>
+            </div>
+            <div id="user-overtime-list" class="card-list">
+              <div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">
+                No overtime shifts recorded in the last 30 days.
+              </div>
+            </div>
+          </div>
+
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row" style="margin-bottom:0.75rem;">
+              <div class="card-heading">Overtime Claims</div>
+            </div>
+            <div id="user-ot-claims-list" class="card-list">
+              <div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">
+                No overtime claims submitted.
+              </div>
+            </div>
+          </div>
         </div>
       </div>
-      <div id="tracker-today-shifts-list" class="tracker-mini-shifts"></div>
-    </div>
+
+      <!-- ================================================================
+           VIEW 4: LEAVE MANAGEMENT
+           ================================================================ -->
+      <div id="user-tab-leaves" class="user-pane hidden">
+        <div class="pane-head">
+          <div>
+            <h1 class="pane-title">Leave Management</h1>
+            <p class="pane-subtitle">Submit time-off requests to your store &amp; cluster manager</p>
+          </div>
+        </div>
+
+        <div class="user-kpi-strip">
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Pending</span>
+            <span id="leave-stat-pending" class="user-kpi-value">0</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Approved Days</span>
+            <span id="leave-stat-approved" class="user-kpi-value text-green">0</span>
+          </div>
+          <div class="user-kpi-tile">
+            <span class="user-kpi-label">Total Requests</span>
+            <span id="leave-stat-total" class="user-kpi-value">0</span>
+          </div>
+        </div>
+
+        <div class="two-col-workspace">
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row">
+              <div class="card-heading">Apply for Leave</div>
+              <span id="leave-days-preview" class="preview-pill hidden">1 day</span>
+            </div>
+            <form id="form-user-leave" onsubmit="handleUserSubmitLeave(event)">
+              <div style="margin-bottom: 0.75rem;">
+                <label class="ui-label" for="leave-type">Leave Type</label>
+                <select id="leave-type" class="ui-select" required>
+                  <option value="CASUAL">Casual Leave</option>
+                  <option value="SICK">Sick Leave</option>
+                  <option value="EARNED">Earned / Privilege Leave</option>
+                  <option value="UNPAID">Unpaid Leave</option>
+                </select>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.5rem;">
+                <div>
+                  <label class="ui-label" for="leave-start-date">Start Date</label>
+                  <input type="date" id="leave-start-date" class="ui-input" onchange="updateLeavePreview()" required>
+                </div>
+                <div>
+                  <label class="ui-label" for="leave-end-date">End Date</label>
+                  <input type="date" id="leave-end-date" class="ui-input" onchange="updateLeavePreview()" required>
+                </div>
+              </div>
+              <div id="leave-overlap-warn" class="inline-warn hidden" style="margin-bottom: 0.65rem;"></div>
+              <div style="margin-bottom: 0.85rem;">
+                <label class="ui-label" for="leave-reason">Reason</label>
+                <textarea id="leave-reason" class="ui-input" rows="2" placeholder="Briefly explain your leave request..." required></textarea>
+              </div>
+              <button type="submit" id="btn-submit-leave" class="btn-primary">Submit Leave Request</button>
+            </form>
+          </div>
+
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row" style="margin-bottom: 0.75rem;">
+              <div class="card-heading">My Leave Requests</div>
+            </div>
+            <div id="user-leaves-list" class="card-list">
+              <div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests yet.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================================================================
+           VIEW 5: TOKEN-GATED REGULARISATION (SUPER ADMIN APPROVAL)
+           ================================================================ -->
+      <div id="user-tab-reg" class="user-pane hidden">
+        <div class="pane-head">
+          <div>
+            <h1 class="pane-title">Attendance Regularisation</h1>
+            <p class="pane-subtitle">10 fresh monthly tokens · 1 token consumed on submission · Super Admin approval only</p>
+          </div>
+        </div>
+
+        <!-- Monthly Token Wallet Banner -->
+        <div class="ui-card token-wallet-card">
+          <div class="token-wallet-top">
+            <div>
+              <div class="token-wallet-title">Monthly Regularisation Tokens</div>
+              <div id="user-token-cycle-label" class="token-wallet-sub">Current cycle · Resets on the 1st of each month</div>
+            </div>
+            <span id="user-token-balance-badge" class="token-pill token-pill-lg">10 / 10 Tokens</span>
+          </div>
+          <div id="user-token-pips" class="token-pip-bar" aria-hidden="true"></div>
+        </div>
+
+        <div class="two-col-workspace">
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row">
+              <div class="card-heading">Raise Regularisation</div>
+              <span id="reg-duration-preview" class="preview-pill hidden">0h 00m</span>
+            </div>
+            <form id="form-user-reg" onsubmit="handleUserSubmitRegularisation(event)">
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.75rem;">
+                <div>
+                  <label class="ui-label" for="reg-target-date">Target Date</label>
+                  <input type="date" id="reg-target-date" class="ui-input" required>
+                </div>
+                <div>
+                  <label class="ui-label" for="reg-issue-type">Issue Type</label>
+                  <select id="reg-issue-type" class="ui-select" required>
+                    <option value="MISSED_CHECK_OUT">Missed Check-Out</option>
+                    <option value="MISSED_CHECK_IN">Missed Check-In</option>
+                    <option value="GPS_FAILURE">GPS / Location Issue</option>
+                    <option value="SHIFT_CORRECTION">Shift Correction</option>
+                    <option value="OVERTIME_CLAIM">Overtime Claim</option>
+                  </select>
+                </div>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; margin-bottom: 0.75rem;">
+                <div>
+                  <label class="ui-label" for="reg-in-time">Check-In Time</label>
+                  <input type="time" id="reg-in-time" class="ui-input" onchange="updateRegDurationPreview()">
+                </div>
+                <div>
+                  <label class="ui-label" for="reg-out-time">Check-Out Time</label>
+                  <input type="time" id="reg-out-time" class="ui-input" onchange="updateRegDurationPreview()">
+                </div>
+              </div>
+              <div style="margin-bottom: 0.85rem;">
+                <label class="ui-label" for="reg-reason">Issue Details</label>
+                <textarea id="reg-reason" class="ui-input" rows="2" placeholder="Explain why regularisation is needed..." required></textarea>
+              </div>
+              <button type="submit" id="btn-submit-reg" class="btn-primary">Submit Regularisation (1 Token)</button>
+            </form>
+          </div>
+
+          <div class="ui-card" style="margin-bottom:0;">
+            <div class="card-header-row" style="margin-bottom: 0.75rem;">
+              <div class="card-heading">My Regularisation Requests</div>
+            </div>
+            <div id="user-regs-list" class="card-list">
+              <div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests yet.</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </section>
   </div>
 
-  <!-- 2. Attendance Action Card -->
-  <div class="ui-card">
-    
-    <div class="card-header-row">
-      <div class="card-header-left">
-        <div id="store-title-label" class="card-heading">Locating Store...</div>
-      </div>
-      <span id="location-badge" class="badge-status checking">
-        Checking location...
+  <!-- MOBILE STICKY BOTTOM NAVIGATION (< 768px) -->
+  <nav class="user-bottom-nav" aria-label="Mobile Navigation">
+    <button type="button" id="user-mnav-btn-punch" class="user-mnav-item active" onclick="switchUserPortalTab('punch')">
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="9"></circle>
+        <polyline points="12 7 12 12 15.5 14"></polyline>
+      </svg>
+      <span>Punch</span>
+    </button>
+    <button type="button" id="user-mnav-btn-history" class="user-mnav-item" onclick="switchUserPortalTab('history')">
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <rect x="3" y="4" width="18" height="17" rx="2"></rect>
+        <line x1="16" y1="2" x2="16" y2="6"></line>
+        <line x1="8" y1="2" x2="8" y2="6"></line>
+        <line x1="3" y1="10" x2="21" y2="10"></line>
+      </svg>
+      <span>History</span>
+    </button>
+    <button type="button" id="user-mnav-btn-overtime" class="user-mnav-item" onclick="switchUserPortalTab('overtime')">
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <polyline points="22 12 18 12 15 20 9 4 6 12 2 12"></polyline>
+      </svg>
+      <span>Overtime</span>
+    </button>
+    <button type="button" id="user-mnav-btn-leaves" class="user-mnav-item" onclick="switchUserPortalTab('leaves')">
+      <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <polyline points="14 2 14 8 20 8"></polyline>
+        <line x1="8" y1="13" x2="16" y2="13"></line>
+      </svg>
+      <span>Leaves</span>
+    </button>
+    <button type="button" id="user-mnav-btn-reg" class="user-mnav-item" onclick="switchUserPortalTab('reg')">
+      <span class="mnav-icon-wrap">
+        <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+        </svg>
+        <span id="user-mnav-token-pill" class="mnav-dot-badge">10</span>
       </span>
-    </div>
-
-    <!-- Segmented Check In / Check Out Toggle -->
-    <div class="segmented-toggle">
-      <button type="button" id="toggle-in" class="toggle-option active" onclick="setPunchType('CHECK_IN')">
-        Check In
-      </button>
-      <button type="button" id="toggle-out" class="toggle-option" onclick="setPunchType('CHECK_OUT')">
-        Check Out
-      </button>
-    </div>
-
-    <!-- Camera Viewport -->
-    <div class="camera-box">
-      <video id="camera-video" autoplay playsinline muted webkit-playsinline class="hidden"></video>
-      <img id="selfie-preview-img" class="hidden" alt="Verification Photo">
-      <input type="file" id="native-camera-input" accept="image/*" capture="user" style="display:none;" onchange="handleNativeCameraCapture(event)">
-      
-      <div id="camera-placeholder" class="camera-placeholder">
-        <div class="camera-placeholder-text">Camera Ready</div>
-      </div>
-    </div>
-
-    <!-- Photo & Proceed Buttons -->
-    <button type="button" id="btn-take-photo" class="btn-photo" onclick="triggerNativeCamera()">
-      Take Photo
+      <span>Regularise</span>
     </button>
-
-    <button type="button" id="btn-main-punch" class="btn-proceed" disabled onclick="handleProceedClick()">
-      Proceed to Check In
-    </button>
-
-    <!-- Submission State -->
-    <div id="submission-loader" class="hidden" style="margin-top: 0.75rem; text-align: center; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary);">
-      Verifying location and saving photo...
-    </div>
-
-  </div>
-
-  <!-- 3. Attendance History Ledger -->
-  <div class="ui-card">
-    <div class="card-header-row" style="margin-bottom: 0.75rem; align-items: center;">
-      <div class="card-heading">Attendance History</div>
-    </div>
-
-    <div id="personal-history-list" class="card-list">
-      <div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">
-        Loading attendance history...
-      </div>
-    </div>
-  </div>
+  </nav>
 </div>

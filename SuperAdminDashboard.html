@@ -23,12 +23,25 @@
       <div class="kpi-label">Today's Punches</div>
       <div id="sa-kpi-punches" class="kpi-value">0</div>
     </div>
+    <div class="kpi-card kpi-mint">
+      <div class="kpi-label">9h Shifts Done</div>
+      <div id="sa-kpi-9h" class="kpi-value text-green">0</div>
+      <div id="sa-kpi-9h-sub" class="kpi-sub">0% of checked-in</div>
+    </div>
+    <div class="kpi-card kpi-purple">
+      <div class="kpi-label">Overtime Today</div>
+      <div id="sa-kpi-ot" class="kpi-value" style="color: #6D28D9;">0m</div>
+      <div id="sa-kpi-ot-sub" class="kpi-sub">0 staff (9h 30m+)</div>
+    </div>
   </div>
 
   <!-- 2. Segmented Navigation Bar -->
   <div class="admin-tab-bar">
     <button type="button" id="sa-tab-btn-logs" class="admin-tab-btn active" onclick="switchSuperAdminTab('logs')">
       Attendance
+    </button>
+    <button type="button" id="sa-tab-btn-approvals" class="admin-tab-btn" onclick="switchSuperAdminTab('approvals')">
+      Approvals <span id="sa-approvals-badge" class="token-pill hidden">0</span>
     </button>
     <button type="button" id="sa-tab-btn-stores" class="admin-tab-btn" onclick="switchSuperAdminTab('stores')">
       Stores
@@ -55,6 +68,16 @@
           <button type="button" class="preset-pill" onclick="handleSuperAdminDatePreset('ALL')">All Time</button>
         </div>
 
+        <div class="preset-pills-row shift-filter-row" id="sa-shift-filter-pills">
+          <span class="ui-label-xs" style="margin: 0 0.25rem 0 0; align-self: center;">Shift Target:</span>
+          <button type="button" class="preset-pill active" onclick="handleSuperAdminShiftFilter('ALL', this)">All</button>
+          <button type="button" class="preset-pill" onclick="handleSuperAdminShiftFilter('MET_9H', this)">9h+ Completed</button>
+          <button type="button" class="preset-pill" onclick="handleSuperAdminShiftFilter('OVERTIME', this)">Overtime (9h 30m+)</button>
+          <button type="button" class="preset-pill" onclick="handleSuperAdminShiftFilter('UNDER_9H', this)">Under 9h</button>
+          <button type="button" class="preset-pill" onclick="handleSuperAdminShiftFilter('ON_DUTY', this)">On Duty</button>
+          <button type="button" class="preset-pill" onclick="handleSuperAdminShiftFilter('INCOMPLETE', this)">Incomplete</button>
+        </div>
+
         <div class="date-controls-row">
           <div class="store-filter-group">
             <label class="ui-label-xs" for="sa-filter-store">Store</label>
@@ -78,6 +101,7 @@
               <option value="NAME_ASC">Staff Name (A to Z)</option>
               <option value="NAME_DESC">Staff Name (Z to A)</option>
               <option value="DURATION_DESC">Hours Worked (Longest First)</option>
+              <option value="DURATION_ASC">Hours Worked (Shortest First)</option>
             </select>
           </div>
           <div class="search-input-group" style="flex: 1; min-width: 160px;">
@@ -174,8 +198,11 @@
         <select id="sa-filter-user-role" class="ui-select" onchange="applySuperAdminUsersFilter()">
           <option value="ALL">All Roles</option>
           <option value="SUPER_ADMIN">Super Admin</option>
+          <option value="REGIONAL_MANAGER">Regional Manager</option>
           <option value="STORE_ADMIN">Store Admin</option>
           <option value="USER">Staff</option>
+          <option value="EXEMPT">Exempt (Non-Shift)</option>
+          <option value="INVALID">Irrelevant / Invalid Roles</option>
         </select>
       </div>
 
@@ -183,6 +210,29 @@
       <div id="sa-users-list" class="card-list grid-responsive" style="margin-top: 0.85rem;">
         <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">
           Loading users...
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 4: APPROVALS (REGULARISATION SUPER ADMIN ONLY + LEAVES) -->
+  <div id="sa-tab-approvals" class="sa-tab-content hidden">
+    <div class="desktop-split-layout">
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem; align-items: center;">
+          <div class="card-heading">Regularisation Queue (Super Admin Only)</div>
+        </div>
+        <div id="sa-regs-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests.</div>
+        </div>
+      </div>
+
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem; align-items: center;">
+          <div class="card-heading">Global Leave Requests</div>
+        </div>
+        <div id="sa-leaves-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests.</div>
         </div>
       </div>
     </div>

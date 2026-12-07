@@ -12,6 +12,8 @@ var capturedSelfieBase64 = null;
 var toastTimer = null;
 var shiftStopwatchTimer = null;
 var shiftElapsedSeconds = 0;
+var currentSyncVersion = '';
+var isUserHydrated = false;
 
 // Global cached data for Super Admin & Store Admin
 var cachedSuperAdminData = {
@@ -24,9 +26,12 @@ var cachedSuperAdminData = {
     sortOrder: 'DESC',
     dateGroups: [],
     filterStoreId: 'ALL',
+    shiftFilter: 'ALL',
     searchQuery: ''
   },
-  allUsers: []
+  allUsers: [],
+  leaves: [],
+  regularisations: []
 };
 
 var cachedStoreAdminData = {
@@ -38,9 +43,12 @@ var cachedStoreAdminData = {
     sortKey: 'TIME',
     sortOrder: 'DESC',
     dateGroups: [],
+    shiftFilter: 'ALL',
     searchQuery: ''
   },
-  roster: []
+  roster: [],
+  leaves: [],
+  regularisations: []
 };
 
 var cachedRegionalManagerData = {
@@ -57,7 +65,9 @@ var cachedRegionalManagerData = {
     searchQuery: ''
   },
   roster: [],
-  rosterSearchQuery: ''
+  rosterSearchQuery: '',
+  leaves: [],
+  regularisations: []
 };
 
 /**
@@ -131,6 +141,9 @@ function updateShiftStopwatchDisplay() {
   var secs = shiftElapsedSeconds % 60;
   var pad = function(n) { return (n < 10 ? '0' : '') + n; };
   el.textContent = pad(hrs) + ':' + pad(mins) + ':' + pad(secs);
+  if (shiftElapsedSeconds % 60 === 0 && typeof updateUser9hProgressBar === 'function') {
+    updateUser9hProgressBar(AppState.getState());
+  }
 }
 
 /**
@@ -178,6 +191,112 @@ function setPersistedUserEmail(email) {
 function clearPersistedUserEmail() {
   localStorage.removeItem('attendance_user_email');
   localStorage.removeItem('attend_user_email');
+  localStorage.removeItem('attend_cached_stores_v1');
+  localStorage.removeItem('attend_session_snapshot_v1');
+}
+
+function getSessionSnapshot(expectedEmail) {
+  try {
+    var raw = localStorage.getItem('attend_session_snapshot_v1');
+    if (!raw) return null;
+    var snap = JSON.parse(raw);
+    if (!snap || !snap.user || !snap.role) return null;
+    if (expectedEmail && String(snap.email || '').toLowerCase() !== String(expectedEmail).toLowerCase()) {
+      return null;
+    }
+    return snap;
+  } catch (e) {
+    return null;
+  }
+}
+
+function saveSessionSnapshot(respOrState) {
+  try {
+    var state = AppState.getState();
+    var user = (respOrState && respOrState.user) || state.currentUser;
+    var role = (respOrState && respOrState.role) || state.currentRole;
+    if (!user || !user.email || !role) return;
+
+    var email = String(user.email).trim().toLowerCase();
+    var data = {};
+    if (role === 'SUPER_ADMIN') {
+      data = {
+        kpis: cachedSuperAdminData.kpis,
+        stores: cachedSuperAdminData.stores || [],
+        dateAttendance: cachedSuperAdminData.dateAttendance,
+        allUsers: cachedSuperAdminData.allUsers || [],
+        leaves: cachedSuperAdminData.leaves || [],
+        regularisations: cachedSuperAdminData.regularisations || []
+      };
+    } else if (role === 'REGIONAL_MANAGER') {
+      data = {
+        assignedStores: cachedRegionalManagerData.assignedStores || [],
+        kpis: cachedRegionalManagerData.kpis,
+        dateAttendance: cachedRegionalManagerData.dateAttendance,
+        roster: cachedRegionalManagerData.roster || [],
+        leaves: cachedRegionalManagerData.leaves || [],
+        regularisations: cachedRegionalManagerData.regularisations || []
+      };
+    } else if (role === 'STORE_ADMIN') {
+      data = {
+        store: cachedStoreAdminData.store,
+        kpis: cachedStoreAdminData.kpis,
+        dateAttendance: cachedStoreAdminData.dateAttendance,
+        roster: cachedStoreAdminData.roster || [],
+        leaves: cachedStoreAdminData.leaves || [],
+        regularisations: cachedStoreAdminData.regularisations || []
+      };
+    } else {
+      data = {
+        stores: state.stores || [],
+        shiftStatus: state.shiftStatus,
+        pairedHistory: state.pairedHistory || [],
+        tokenInfo: state.tokenInfo,
+        leaves: state.leaves || [],
+        regularisations: state.regularisations || []
+      };
+    }
+
+    var snap = {
+      success: true,
+      email: email,
+      role: role,
+      user: user,
+      syncVersion: currentSyncVersion || '',
+      savedAt: Date.now(),
+      data: data
+    };
+    var serialized = JSON.stringify(snap);
+    if (serialized.length < 400000) {
+      localStorage.setItem('attend_session_snapshot_v1', serialized);
+    }
+  } catch (e) {}
+}
+
+function triggerNonBlockingLoginTouch(email) {
+  if (!email) return;
+  try {
+    google.script.run.recordLoginTouch(email);
+  } catch (e) {}
+}
+
+function getCachedStoresSnapshot() {
+  try {
+    var raw = localStorage.getItem('attend_cached_stores_v1');
+    if (!raw) return [];
+    var parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function setCachedStoresSnapshot(stores) {
+  try {
+    if (Array.isArray(stores) && stores.length > 0) {
+      localStorage.setItem('attend_cached_stores_v1', JSON.stringify(stores));
+    }
+  } catch (e) {}
 }
 
 function getCurrentUserEmail() {
@@ -188,16 +307,17 @@ function getCurrentUserEmail() {
 
 /**
  * Silent Real-Time Multi-Portal Sync Engine
- * Operates completely in the background without any blinking lights or UI clutter.
- * Automatically synchronizes backend data every 8 seconds, on window focus,
- * and immediately after any action (punch in/out, staff creation, store updates).
+ * Version-gated background sync: checks CacheService syncVersion first (~50ms on no-op)
+ * and only fetches/re-renders when backend state actually changes (or on manual Refresh).
  */
 var LiveSync = (function() {
-  var syncIntervalMs = 8000; // 8 seconds for fast, near-instant multi-user sync
+  var syncIntervalMs = 15000;
+  var minAutoSyncGapMs = 5000;
   var syncTimer = null;
   var isSyncInFlight = false;
+  var lastSyncAt = 0;
 
-  function performSync(onComplete) {
+  function performSync(onComplete, forceRefresh) {
     if (isSyncInFlight) {
       if (onComplete) onComplete();
       return;
@@ -209,25 +329,35 @@ var LiveSync = (function() {
       return;
     }
 
-    // Pause polling when browser tab is hidden to save mobile battery/bandwidth
-    if (document.hidden && !onComplete) {
+    // Pause automatic polling when browser tab is hidden
+    if (document.hidden && !onComplete && !forceRefresh) {
       return;
     }
 
     isSyncInFlight = true;
+    lastSyncAt = Date.now();
     var role = state.currentRole;
     var callerEmail = getCurrentUserEmail();
+    var versionHint = forceRefresh ? '' : (currentSyncVersion || '');
 
     if (role === 'SUPER_ADMIN') {
+      var saParams = cachedSuperAdminData.dateAttendance || {};
       google.script.run
         .withSuccessHandler(function(resp) {
           isSyncInFlight = false;
-          if (resp && resp.success) {
+          if (resp && resp.syncVersion) currentSyncVersion = resp.syncVersion;
+          if (resp && resp.success && !resp.unchanged) {
             cachedSuperAdminData.kpis = resp.kpis;
             cachedSuperAdminData.stores = resp.stores || [];
-            cachedSuperAdminData.logs = resp.logs || [];
+            if (resp.dateAttendance) {
+              cachedSuperAdminData.dateAttendance.dateGroups = resp.dateAttendance.dateGroups || [];
+              cachedSuperAdminData.dateAttendance.totalRecords = resp.dateAttendance.totalRecords || 0;
+            }
             cachedSuperAdminData.allUsers = resp.allUsers || [];
+            cachedSuperAdminData.leaves = resp.leaves || [];
+            cachedSuperAdminData.regularisations = resp.regularisations || [];
             renderSuperAdminUI();
+            saveSessionSnapshot();
           }
           if (onComplete) onComplete();
         })
@@ -235,7 +365,16 @@ var LiveSync = (function() {
           isSyncInFlight = false;
           if (onComplete) onComplete();
         })
-        .getSuperAdminDashboardData(callerEmail);
+        .getSuperAdminDashboardData({
+          callerEmail: callerEmail,
+          startDate: saParams.startDate || '',
+          endDate: saParams.endDate || '',
+          sortKey: saParams.sortKey || 'TIME',
+          sortOrder: saParams.sortOrder || 'DESC',
+          filterStoreId: saParams.filterStoreId || 'ALL',
+          clientSyncVersion: versionHint,
+          forceRefresh: !!forceRefresh
+        });
 
     } else if (role === 'REGIONAL_MANAGER') {
       var filterStoreId = cachedRegionalManagerData.selectedStoreId || 'ALL';
@@ -247,14 +386,18 @@ var LiveSync = (function() {
       google.script.run
         .withSuccessHandler(function(resp) {
           isSyncInFlight = false;
-          if (resp && resp.success) {
+          if (resp && resp.syncVersion) currentSyncVersion = resp.syncVersion;
+          if (resp && resp.success && !resp.unchanged) {
             cachedRegionalManagerData.assignedStores = resp.assignedStores || cachedRegionalManagerData.assignedStores;
             cachedRegionalManagerData.kpis = resp.kpis;
             if (resp.dateAttendance && resp.dateAttendance.dateGroups) {
               cachedRegionalManagerData.dateAttendance.dateGroups = resp.dateAttendance.dateGroups;
             }
             cachedRegionalManagerData.roster = resp.roster || cachedRegionalManagerData.roster;
+            cachedRegionalManagerData.leaves = resp.leaves || [];
+            cachedRegionalManagerData.regularisations = resp.regularisations || [];
             renderRegionalManagerUI();
+            saveSessionSnapshot();
           }
           if (onComplete) onComplete();
         })
@@ -268,19 +411,32 @@ var LiveSync = (function() {
           endDate: endDate,
           sortKey: sortKey,
           sortOrder: sortOrder,
-          filterStoreId: filterStoreId
+          filterStoreId: filterStoreId,
+          clientSyncVersion: versionHint,
+          forceRefresh: !!forceRefresh
         });
 
     } else if (role === 'STORE_ADMIN') {
+      var stParams = cachedStoreAdminData.dateAttendance || {};
       google.script.run
         .withSuccessHandler(function(resp) {
           isSyncInFlight = false;
-          if (resp && resp.success) {
+          if (resp && resp.syncVersion) currentSyncVersion = resp.syncVersion;
+          if (resp && resp.success && !resp.unchanged) {
             cachedStoreAdminData.store = resp.store;
             cachedStoreAdminData.kpis = resp.kpis;
-            cachedStoreAdminData.logs = resp.logs || [];
+            if (resp.store) {
+              var ht = document.getElementById('header-store-name');
+              if (ht) ht.textContent = formatStoreName(resp.store.storeName) + ' Manager';
+            }
+            if (resp.dateAttendance) {
+              cachedStoreAdminData.dateAttendance.dateGroups = resp.dateAttendance.dateGroups || [];
+            }
             cachedStoreAdminData.roster = resp.roster || [];
+            cachedStoreAdminData.leaves = resp.leaves || [];
+            cachedStoreAdminData.regularisations = resp.regularisations || [];
             renderStoreAdminUI();
+            saveSessionSnapshot();
           }
           if (onComplete) onComplete();
         })
@@ -288,18 +444,36 @@ var LiveSync = (function() {
           isSyncInFlight = false;
           if (onComplete) onComplete();
         })
-        .getStoreAdminDashboardData(callerEmail);
+        .getStoreAdminDashboardData({
+          callerEmail: callerEmail,
+          startDate: stParams.startDate || '',
+          endDate: stParams.endDate || '',
+          sortKey: stParams.sortKey || 'TIME',
+          sortOrder: stParams.sortOrder || 'DESC',
+          clientSyncVersion: versionHint,
+          forceRefresh: !!forceRefresh
+        });
 
     } else if (role === 'USER') {
       google.script.run
         .withSuccessHandler(function(resp) {
           isSyncInFlight = false;
-          if (resp && resp.success) {
+          if (resp && resp.syncVersion) currentSyncVersion = resp.syncVersion;
+          if (resp && resp.success && !resp.unchanged) {
+            isUserHydrated = true;
+            var nextStores = resp.stores || [];
+            setCachedStoresSnapshot(nextStores);
             AppState.setState(function(s) {
-              s.stores = resp.stores || [];
-              s.recentLogs = resp.recentLogs || [];
+              s.stores = nextStores;
+              if (resp.shiftStatus) s.shiftStatus = resp.shiftStatus;
+              if (resp.pairedHistory) s.pairedHistory = resp.pairedHistory;
+              if (resp.tokenInfo) s.tokenInfo = resp.tokenInfo;
+              if (resp.leaves) s.leaves = resp.leaves;
+              if (resp.regularisations) s.regularisations = resp.regularisations;
             });
+            if (window.GeoTracker && GeoTracker.recalc) GeoTracker.recalc();
             renderUserUI(AppState.getState());
+            saveSessionSnapshot();
           }
           if (onComplete) onComplete();
         })
@@ -307,7 +481,11 @@ var LiveSync = (function() {
           isSyncInFlight = false;
           if (onComplete) onComplete();
         })
-        .getUserDashboardData(callerEmail);
+        .getUserDashboardData({
+          callerEmail: callerEmail,
+          clientSyncVersion: versionHint,
+          forceRefresh: !!forceRefresh
+        });
     } else {
       isSyncInFlight = false;
       if (onComplete) onComplete();
@@ -329,19 +507,24 @@ var LiveSync = (function() {
     isSyncInFlight = false;
   }
 
-  function triggerImmediate() {
+  function triggerImmediate(forceRefresh) {
+    performSync(null, !!forceRefresh);
+  }
+
+  function maybeAutoSyncOnFocus() {
+    if (Date.now() - lastSyncAt < minAutoSyncGapMs) return;
     performSync();
   }
 
-  // Instant refresh when user returns to this tab or unlocks their phone
+  // Debounced refresh when user returns to this tab or unlocks their phone
   document.addEventListener('visibilitychange', function() {
     if (!document.hidden) {
-      performSync();
+      maybeAutoSyncOnFocus();
     }
   });
 
   window.addEventListener('focus', function() {
-    performSync();
+    maybeAutoSyncOnFocus();
   });
 
   return {
@@ -373,9 +556,96 @@ function initApp() {
     }
   });
 
-  // Zero-friction boot: pass saved email hint if available
+  // 0ms Optimistic / SSR Boot Pipeline
+  var boot = window.__BOOTSTRAP_AUTH__ || { hasServerSession: false, auth: null };
   var savedEmail = getPersistedUserEmail();
+
+  if (boot.hasServerSession && boot.auth) {
+    if (!boot.auth.success) {
+      handleInitialData(boot.auth);
+      return;
+    }
+    var ssoEmail = boot.auth.user ? String(boot.auth.user.email || '').trim().toLowerCase() : '';
+    var ssoSnap = getSessionSnapshot(ssoEmail);
+    if (ssoSnap) {
+      var ssoSameDay = ssoSnap.savedAt && (new Date(ssoSnap.savedAt).toDateString() === new Date().toDateString());
+      mountOptimisticSnapshot(ssoSnap);
+      revalidateSessionInBackground(ssoEmail, ssoSameDay ? ssoSnap.syncVersion : '');
+      triggerNonBlockingLoginTouch(ssoEmail);
+      return;
+    }
+    handleInitialData(boot.auth);
+    triggerNonBlockingLoginTouch(ssoEmail);
+    return;
+  }
+
+  // Anonymous / Mobile deployment: 0ms Sign-In if no saved email
+  if (!savedEmail) {
+    showLoadingView(false);
+    showAuthPromptManual();
+    return;
+  }
+
+  // Returning user with saved snapshot: 0ms instant mount + 1 background revalidation RPC
+  var snap = getSessionSnapshot(savedEmail);
+  if (snap) {
+    var sameDay = snap.savedAt && (new Date(snap.savedAt).toDateString() === new Date().toDateString());
+    mountOptimisticSnapshot(snap);
+    revalidateSessionInBackground(savedEmail, sameDay ? snap.syncVersion : '');
+    triggerNonBlockingLoginTouch(savedEmail);
+    return;
+  }
+
+  // Fallback (first visit after upgrade with savedEmail but no snapshot yet): single combined RPC
   reloadSessionData(savedEmail);
+}
+
+function mountOptimisticSnapshot(snap) {
+  var d = snap.data || {};
+  var syntheticResp = {
+    success: true,
+    role: snap.role,
+    user: snap.user,
+    syncVersion: snap.syncVersion || '',
+    kpis: d.kpis,
+    stores: d.stores,
+    dateAttendance: d.dateAttendance,
+    allUsers: d.allUsers,
+    assignedStores: d.assignedStores,
+    roster: d.roster,
+    store: d.store,
+    shiftStatus: d.shiftStatus,
+    pairedHistory: d.pairedHistory,
+    tokenInfo: d.tokenInfo,
+    leaves: d.leaves,
+    regularisations: d.regularisations,
+    _fromSnapshot: true
+  };
+  handleInitialData(syntheticResp);
+}
+
+function revalidateSessionInBackground(email, clientSyncVersion) {
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (!resp) return;
+      if (resp.notRegistered || resp.unauthorized || resp.requireEmail) {
+        handleInitialData(resp);
+        return;
+      }
+      if (resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        if (!resp.unchanged) {
+          handleInitialData(resp);
+        }
+      }
+    })
+    .withFailureHandler(function() {
+      // Keep optimistic view running silently; next LiveSync tick will retry
+    })
+    .syncSessionAndHydrate({
+      email: email,
+      clientSyncVersion: clientSyncVersion || ''
+    });
 }
 
 /**
@@ -398,11 +668,11 @@ function handleRefreshCurrentView() {
     }
   }
 
-  LiveSync.syncNow(restoreRefreshBtn);
+  LiveSync.syncNow(restoreRefreshBtn, true);
 }
 
 /**
- * Reloads session data from GAS backend
+ * Combined 1-RPC Auth + Hydration Bootstrap from GAS backend
  */
 function reloadSessionData(clientEmail, onComplete) {
   showLoadingView(true);
@@ -416,6 +686,9 @@ function reloadSessionData(clientEmail, onComplete) {
     .withSuccessHandler(function(resp) {
       if (onComplete) onComplete();
       handleInitialData(resp);
+      if (resp && resp.success && resp.user && resp.user.email) {
+        triggerNonBlockingLoginTouch(resp.user.email);
+      }
     })
     .withFailureHandler(function(err) {
       if (onComplete) onComplete();
@@ -424,7 +697,7 @@ function reloadSessionData(clientEmail, onComplete) {
       var viewAuth = document.getElementById('view-auth-prompt');
       if (viewAuth) viewAuth.classList.remove('hidden');
     })
-    .getInitialSessionData(emailToUse);
+    .syncSessionAndHydrate({ email: emailToUse });
 }
 
 /**
@@ -444,12 +717,20 @@ function showLoadingView(show) {
 }
 
 function hideAllDashboards() {
+  var appContainer = document.getElementById('app-container');
+  if (appContainer) {
+    appContainer.classList.remove('admin-mode');
+    appContainer.classList.remove('user-mode');
+  }
+  if (document.body) document.body.classList.remove('has-user-bottom-nav');
+
   var viewAuth = document.getElementById('view-auth-prompt');
   var viewUser = document.getElementById('view-user-dashboard');
   var viewStoreAdmin = document.getElementById('view-store-admin-dashboard');
   var viewSuperAdmin = document.getElementById('view-super-admin-dashboard');
   var viewRegionalManager = document.getElementById('view-regional-manager-dashboard');
   var viewDenied = document.getElementById('view-access-denied');
+  var viewExempt = document.getElementById('view-exempt-account');
 
   if (viewAuth) viewAuth.classList.add('hidden');
   if (viewUser) viewUser.classList.add('hidden');
@@ -457,6 +738,7 @@ function hideAllDashboards() {
   if (viewSuperAdmin) viewSuperAdmin.classList.add('hidden');
   if (viewRegionalManager) viewRegionalManager.classList.add('hidden');
   if (viewDenied) viewDenied.classList.add('hidden');
+  if (viewExempt) viewExempt.classList.add('hidden');
 }
 
 /**
@@ -538,6 +820,7 @@ function handleManualAuthSubmit(e) {
         var userEmail = resp.user ? resp.user.email.toLowerCase().trim() : email;
         setPersistedUserEmail(userEmail);
         handleInitialData(resp);
+        triggerNonBlockingLoginTouch(userEmail);
         showToast("Signed in as " + userEmail, "success");
       } else {
         var viewAuth = document.getElementById('view-auth-prompt');
@@ -566,7 +849,7 @@ function handleManualAuthSubmit(e) {
       }
       showToast(errText, "error");
     })
-    .getInitialSessionData(email);
+    .syncSessionAndHydrate({ email: email });
 }
 
 /**
@@ -654,60 +937,115 @@ function handleInitialData(resp) {
   var viewRegionalManager = document.getElementById('view-regional-manager-dashboard');
   var headerTitle = document.getElementById('header-store-name');
 
-  // Strict 3-Role View Separation & Desktop Mode Trigger:
+  // Strict 3-Role View Separation & Progressive Stage-2 Hydration:
+  var hasFullPayload = (
+    (role === 'SUPER_ADMIN' && resp.kpis !== undefined) ||
+    (role === 'REGIONAL_MANAGER' && resp.assignedStores !== undefined) ||
+    (role === 'STORE_ADMIN' && resp.kpis !== undefined) ||
+    (role === 'USER' && resp.shiftStatus !== undefined)
+  );
+
+  // Reset syncVersion before Stage-2 hydration so initial data load always populates
+  currentSyncVersion = hasFullPayload ? (resp.syncVersion || '') : '';
+
   if (role === 'SUPER_ADMIN') {
     if (appContainer) appContainer.classList.add('admin-mode');
     if (viewSuperAdmin) viewSuperAdmin.classList.remove('hidden');
     if (headerTitle) headerTitle.textContent = "Master Admin";
 
-    cachedSuperAdminData.kpis = resp.kpis;
-    cachedSuperAdminData.stores = resp.stores || [];
-    cachedSuperAdminData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
-    cachedSuperAdminData.allUsers = resp.allUsers || [];
-
-    renderSuperAdminUI();
+    if (hasFullPayload) {
+      cachedSuperAdminData.kpis = resp.kpis;
+      cachedSuperAdminData.stores = resp.stores || [];
+      cachedSuperAdminData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
+      cachedSuperAdminData.allUsers = resp.allUsers || [];
+      cachedSuperAdminData.leaves = resp.leaves || [];
+      cachedSuperAdminData.regularisations = resp.regularisations || [];
+      renderSuperAdminUI();
+    } else {
+      LiveSync.syncNow(null, false);
+    }
   } else if (role === 'REGIONAL_MANAGER') {
     if (appContainer) appContainer.classList.add('admin-mode');
     if (viewRegionalManager) viewRegionalManager.classList.remove('hidden');
     if (headerTitle) headerTitle.textContent = "Regional Operations";
 
-    cachedRegionalManagerData.assignedStores = resp.assignedStores || [];
-    cachedRegionalManagerData.kpis = resp.kpis;
-    cachedRegionalManagerData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
-    cachedRegionalManagerData.roster = resp.roster || [];
-    cachedRegionalManagerData.selectedStoreId = 'ALL';
-
-    renderRegionalManagerUI();
+    if (hasFullPayload) {
+      cachedRegionalManagerData.assignedStores = resp.assignedStores || [];
+      cachedRegionalManagerData.kpis = resp.kpis;
+      cachedRegionalManagerData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
+      cachedRegionalManagerData.roster = resp.roster || [];
+      cachedRegionalManagerData.leaves = resp.leaves || [];
+      cachedRegionalManagerData.regularisations = resp.regularisations || [];
+      cachedRegionalManagerData.selectedStoreId = 'ALL';
+      renderRegionalManagerUI();
+    } else {
+      cachedRegionalManagerData.selectedStoreId = 'ALL';
+      LiveSync.syncNow(null, false);
+    }
   } else if (role === 'STORE_ADMIN') {
     if (appContainer) appContainer.classList.add('admin-mode');
     if (viewStoreAdmin) viewStoreAdmin.classList.remove('hidden');
 
-    var storeName = resp.store ? formatStoreName(resp.store.storeName) : 'Store';
-    if (headerTitle) headerTitle.textContent = storeName + " Manager";
-
-    cachedStoreAdminData.store = resp.store;
-    cachedStoreAdminData.kpis = resp.kpis;
-    cachedStoreAdminData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
-    cachedStoreAdminData.roster = resp.roster || [];
-
-    renderStoreAdminUI();
-  } else {
-    // Ground Staff (USER) - Live Shift Tracker & Paired Work History
+    if (hasFullPayload) {
+      var storeName = resp.store ? formatStoreName(resp.store.storeName) : 'Store';
+      if (headerTitle) headerTitle.textContent = storeName + " Manager";
+      cachedStoreAdminData.store = resp.store;
+      cachedStoreAdminData.kpis = resp.kpis;
+      cachedStoreAdminData.dateAttendance = resp.dateAttendance || { dateGroups: [] };
+      cachedStoreAdminData.roster = resp.roster || [];
+      cachedStoreAdminData.leaves = resp.leaves || [];
+      cachedStoreAdminData.regularisations = resp.regularisations || [];
+      renderStoreAdminUI();
+    } else {
+      if (headerTitle) headerTitle.textContent = "Store Manager";
+      LiveSync.syncNow(null, false);
+    }
+  } else if (role === 'EXEMPT') {
     if (appContainer) appContainer.classList.remove('admin-mode');
+    if (headerTitle) headerTitle.textContent = "Exempt Account";
+    var viewExempt = document.getElementById('view-exempt-account');
+    var exemptEmailEl = document.getElementById('exempt-account-email');
+    if (exemptEmailEl) exemptEmailEl.textContent = userEmail || 'Non-Shift Account';
+    if (viewExempt) viewExempt.classList.remove('hidden');
+  } else {
+    // Ground Staff (USER) - Mount separated menu shell & warm up GPS immediately in parallel
+    if (appContainer) {
+      appContainer.classList.remove('admin-mode');
+      appContainer.classList.add('user-mode');
+    }
+    if (document.body) document.body.classList.add('has-user-bottom-nav');
     if (viewUser) viewUser.classList.remove('hidden');
 
-    AppState.setState(function(s) {
-      s.stores = resp.stores || [];
-      s.shiftStatus = resp.shiftStatus || s.shiftStatus;
-      s.pairedHistory = resp.pairedHistory || [];
-    });
-
-    GeoTracker.start();
-    GeoTracker.recalc();
-    renderUserUI(AppState.getState());
+    if (hasFullPayload) {
+      isUserHydrated = true;
+      setCachedStoresSnapshot(resp.stores || []);
+      AppState.setState(function(s) {
+        s.stores = resp.stores || [];
+        s.shiftStatus = resp.shiftStatus || s.shiftStatus;
+        s.pairedHistory = resp.pairedHistory || [];
+        if (resp.tokenInfo) s.tokenInfo = resp.tokenInfo;
+        if (resp.leaves) s.leaves = resp.leaves;
+        if (resp.regularisations) s.regularisations = resp.regularisations;
+      });
+      GeoTracker.start();
+      GeoTracker.recalc();
+      renderUserUI(AppState.getState());
+    } else {
+      isUserHydrated = false;
+      var warmStores = getCachedStoresSnapshot();
+      AppState.setState(function(s) {
+        if (warmStores.length > 0) s.stores = warmStores;
+      });
+      GeoTracker.start();
+      if (warmStores.length > 0) GeoTracker.recalc();
+      LiveSync.syncNow(null, false);
+    }
   }
 
   // Start silent real-time background sync
+  if (!resp._fromSnapshot && hasFullPayload) {
+    saveSessionSnapshot(resp);
+  }
   LiveSync.start();
 }
 
@@ -717,22 +1055,29 @@ function handleInitialData(resp) {
 
 function switchSuperAdminTab(tabName) {
   var tabLogs = document.getElementById('sa-tab-logs');
+  var tabApprovals = document.getElementById('sa-tab-approvals');
   var tabStores = document.getElementById('sa-tab-stores');
   var tabUsers = document.getElementById('sa-tab-users');
 
   var btnLogs = document.getElementById('sa-tab-btn-logs');
+  var btnApprovals = document.getElementById('sa-tab-btn-approvals');
   var btnStores = document.getElementById('sa-tab-btn-stores');
   var btnUsers = document.getElementById('sa-tab-btn-users');
 
   if (tabLogs) tabLogs.classList.add('hidden');
+  if (tabApprovals) tabApprovals.classList.add('hidden');
   if (tabStores) tabStores.classList.add('hidden');
   if (tabUsers) tabUsers.classList.add('hidden');
 
   if (btnLogs) btnLogs.classList.remove('active');
+  if (btnApprovals) btnApprovals.classList.remove('active');
   if (btnStores) btnStores.classList.remove('active');
   if (btnUsers) btnUsers.classList.remove('active');
 
-  if (tabName === 'stores') {
+  if (tabName === 'approvals') {
+    if (tabApprovals) tabApprovals.classList.remove('hidden');
+    if (btnApprovals) btnApprovals.classList.add('active');
+  } else if (tabName === 'stores') {
     if (tabStores) tabStores.classList.remove('hidden');
     if (btnStores) btnStores.classList.add('active');
   } else if (tabName === 'users') {
@@ -756,6 +1101,8 @@ function reloadSuperAdminData(onComplete) {
         cachedSuperAdminData.stores = resp.stores || [];
         cachedSuperAdminData.dateAttendance = resp.dateAttendance || cachedSuperAdminData.dateAttendance;
         cachedSuperAdminData.allUsers = resp.allUsers || [];
+        cachedSuperAdminData.leaves = resp.leaves || [];
+        cachedSuperAdminData.regularisations = resp.regularisations || [];
         renderSuperAdminUI();
         showToast("Super Admin data refreshed.", "success");
       }
@@ -782,11 +1129,23 @@ function renderSuperAdminUI() {
     var elAdmins = document.getElementById('sa-kpi-admins');
     var elStaff = document.getElementById('sa-kpi-staff');
     var elPunches = document.getElementById('sa-kpi-punches');
+    var el9h = document.getElementById('sa-kpi-9h');
+    var el9hSub = document.getElementById('sa-kpi-9h-sub');
 
     if (elStores) elStores.textContent = k.totalActiveStores;
     if (elAdmins) elAdmins.textContent = k.totalStoreAdmins;
     if (elStaff) elStaff.textContent = k.totalStaff;
     if (elPunches) elPunches.textContent = k.totalCheckInsToday;
+    if (el9h) el9h.textContent = k.completed9hToday !== undefined ? k.completed9hToday : 0;
+    if (el9hSub) {
+      var rate = k.nineHourRatePercent !== undefined ? k.nineHourRatePercent : 0;
+      var checkedUsers = k.checkedInUsersToday !== undefined ? k.checkedInUsersToday : 0;
+      el9hSub.textContent = rate + '% of ' + checkedUsers + ' checked-in';
+    }
+    var elOt = document.getElementById('sa-kpi-ot');
+    var elOtSub = document.getElementById('sa-kpi-ot-sub');
+    if (elOt) elOt.textContent = k.totalOvertimeFormattedToday || '0m';
+    if (elOtSub) elOtSub.textContent = (k.overtimeStaffToday || 0) + ' staff (9h 30m+)';
   }
 
   // 2. Populate Store Filter Dropdowns
@@ -819,12 +1178,15 @@ function renderSuperAdminUI() {
 
   // 5. Render All Users Directory
   applySuperAdminUsersFilter();
+
+  // 6. Render Super Admin Approvals Queue (Regularisations + Leaves)
+  renderAdminRequestsQueue('sa', cachedSuperAdminData.leaves || [], cachedSuperAdminData.regularisations || [], true);
 }
 
 /**
  * Shared Hierarchical Date-Grouped Accordion Renderer
  */
-function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searchQuery) {
+function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searchQuery, shiftFilter) {
   if (!containerEl) return;
   if (!dateGroups || dateGroups.length === 0) {
     containerEl.innerHTML = '<div style="text-align: center; padding: 2.5rem; font-size: 0.85rem; color: var(--ink-muted);">No attendance records found for the selected date range.</div>';
@@ -832,6 +1194,7 @@ function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searc
   }
 
   var query = String(searchQuery || '').trim().toLowerCase();
+  var activeShiftFilter = shiftFilter || 'ALL';
   var html = '';
 
   dateGroups.forEach(function(dayGroup) {
@@ -845,9 +1208,23 @@ function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searc
       });
     }
 
-    if (query && records.length === 0) return;
+    if (activeShiftFilter && activeShiftFilter !== 'ALL') {
+      records = records.filter(function(r) {
+        var is9h = !!(r.isNineHourCompleted || r.shiftGoalStatus === 'MET_9H' || r.shiftGoalStatus === 'ON_DUTY_9H_MET' || (r.durationMinutes >= 540));
+        var isOt = !!(r.isOvertime || (r.overtimeMinutes && r.overtimeMinutes > 0));
+        if (activeShiftFilter === 'MET_9H') return is9h;
+        if (activeShiftFilter === 'OVERTIME') return isOt;
+        if (activeShiftFilter === 'UNDER_9H') return r.status === 'COMPLETED' && !is9h;
+        if (activeShiftFilter === 'ON_DUTY') return r.status === 'ON_DUTY';
+        if (activeShiftFilter === 'INCOMPLETE') return r.status === 'INCOMPLETE' || r.status === 'UNMATCHED_CHECKOUT';
+        return true;
+      });
+    }
+
+    if ((query || activeShiftFilter !== 'ALL') && records.length === 0) return;
 
     var k = dayGroup.kpis;
+    var count9h = k.completed9hCount !== undefined ? k.completed9hCount : 0;
     var todayPill = dayGroup.isToday ? '<span class="day-today-pill">TODAY</span>' : '';
     var prefix = (typeof isSuperAdmin === 'string') ? (isSuperAdmin + '-') : (isSuperAdmin ? 'sa-' : 'mgr-');
     var accordionId = 'date-acc-' + prefix + dayGroup.dateStr;
@@ -861,6 +1238,8 @@ function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searc
           '</div>' +
           '<div class="date-header-kpis">' +
             '<span class="day-kpi-badge kpi-present">Present: ' + k.totalPresent + '</span>' +
+            '<span class="day-kpi-badge kpi-9h">9h+ Done: ' + count9h + '</span>' +
+            (k.totalOvertimeMinutes > 0 ? '<span class="day-kpi-badge kpi-ot">OT: ' + escapeHtml(k.totalOvertimeFormatted) + ' (' + (k.overtimeCount || 0) + ')</span>' : '') +
             '<span class="day-kpi-badge kpi-done">Completed: ' + k.completedShifts + '</span>' +
             (k.activeOnDuty > 0 ? '<span class="day-kpi-badge kpi-onduty">On Duty: ' + k.activeOnDuty + '</span>' : '') +
             (k.incompleteShifts > 0 ? '<span class="day-kpi-badge kpi-incomplete">Review: ' + k.incompleteShifts + '</span>' : '') +
@@ -927,8 +1306,20 @@ function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searc
         photoBtn = '<span class="ledger-sub">None</span>';
       }
 
+      var is9hMet = !!(rec.isNineHourCompleted || rec.shiftGoalStatus === 'MET_9H' || rec.shiftGoalStatus === 'ON_DUTY_9H_MET' || (rec.durationMinutes >= 540));
+      var isOt = !!(rec.isOvertime || (rec.overtimeMinutes && rec.overtimeMinutes > 0));
+      var shift9hBadge = '';
+      if (is9hMet) {
+        var extraMins = Math.max(0, (rec.userDayMinutes || rec.durationMinutes || 540) - 540);
+        shift9hBadge = '<span class="badge-shift-9h">9h+ Met' + (extraMins > 0 ? ' (+' + extraMins + 'm)' : '') + '</span>';
+      } else if (rec.status === 'COMPLETED') {
+        shift9hBadge = '<span class="badge-shift-under9h">Under 9h</span>';
+      }
+      var otBadge = isOt ? '<span class="badge-shift-ot">OT +' + escapeHtml(rec.overtimeFormatted || (rec.overtimeMinutes + 'm')) + '</span>' : '';
+      var overnightBadge = rec.isOvernight ? '<span class="badge-overnight">Overnight</span>' : '';
+
       html += 
-        '<tr>' +
+        '<tr class="' + (is9hMet ? 'row-9h-met' : '') + '">' +
           '<td>' +
             '<div class="staff-cell-name"><strong>' + escapeHtml(rec.fullName || rec.email.split('@')[0]) + '</strong></div>' +
             '<div class="staff-cell-sub">' + escapeHtml(rec.employeeCode || 'N/A') + ' · ' + escapeHtml(rec.email) + '</div>' +
@@ -936,7 +1327,7 @@ function renderDateGroupedAccordion(dateGroups, containerEl, isSuperAdmin, searc
           (isSuperAdmin ? '<td><span class="store-cell-badge">' + escapeHtml(formatStoreName(rec.storeName)) + '</span></td>' : '') +
           '<td>' + checkInCell + '</td>' +
           '<td>' + checkOutCell + '</td>' +
-          '<td><span class="badge-duration">' + escapeHtml(rec.durationFormatted) + '</span></td>' +
+          '<td><span class="badge-duration">' + escapeHtml(rec.durationFormatted) + '</span>' + overnightBadge + shift9hBadge + otBadge + '</td>' +
           '<td>' + statusBadge + '</td>' +
           '<td>' + photoBtn + '</td>' +
         '</tr>';
@@ -974,7 +1365,7 @@ function toggleDateAccordion(id) {
  * Super Admin: Date Presets & Filter Actions
  */
 function handleSuperAdminDatePreset(preset) {
-  var buttons = document.querySelectorAll('#view-super-admin-dashboard .preset-pill');
+  var buttons = document.querySelectorAll('#sa-tab-logs .preset-pills-row:not(.shift-filter-row) .preset-pill');
   buttons.forEach(function(btn) { btn.classList.remove('active'); });
   if (window.event && window.event.target) window.event.target.classList.add('active');
 
@@ -1045,11 +1436,20 @@ function fetchDateGroupedDataForSuperAdmin() {
     .getDateGroupedAttendance(params);
 }
 
+function handleSuperAdminShiftFilter(filterVal, btnEl) {
+  cachedSuperAdminData.dateAttendance.shiftFilter = filterVal || 'ALL';
+  var pills = document.querySelectorAll('#sa-shift-filter-pills .preset-pill');
+  pills.forEach(function(p) { p.classList.remove('active'); });
+  if (btnEl) btnEl.classList.add('active');
+  renderSuperAdminDateFeed();
+}
+
 function renderSuperAdminDateFeed() {
   var feedEl = document.getElementById('sa-logs-feed');
   var groups = (cachedSuperAdminData.dateAttendance && cachedSuperAdminData.dateAttendance.dateGroups) || [];
   var query = cachedSuperAdminData.dateAttendance.searchQuery || '';
-  renderDateGroupedAccordion(groups, feedEl, true, query);
+  var shiftFilter = cachedSuperAdminData.dateAttendance.shiftFilter || 'ALL';
+  renderDateGroupedAccordion(groups, feedEl, true, query, shiftFilter);
 }
 
 /**
@@ -1446,8 +1846,13 @@ function applySuperAdminUsersFilter() {
   if (!listEl) return;
 
   var users = cachedSuperAdminData.allUsers || [];
+  var validRoles = ['SUPER_ADMIN', 'REGIONAL_MANAGER', 'STORE_ADMIN', 'USER', 'EXEMPT'];
   var filtered = users.filter(function(u) {
-    var matchRole = (roleFilter === 'ALL' || u.role === roleFilter);
+    var uRoleNorm = String(u.role || '').trim().toUpperCase();
+    var isIrrelevant = (validRoles.indexOf(uRoleNorm) === -1 || u.isValidRole === false);
+    var matchRole = (roleFilter === 'ALL')
+      ? true
+      : (roleFilter === 'INVALID' ? isIrrelevant : uRoleNorm === roleFilter);
     var matchSearch = !searchFilter ||
       (u.fullName && u.fullName.toLowerCase().indexOf(searchFilter) > -1) ||
       (u.email && u.email.toLowerCase().indexOf(searchFilter) > -1) ||
@@ -1462,13 +1867,21 @@ function applySuperAdminUsersFilter() {
 
   var html = '';
   filtered.forEach(function(u) {
-    var roleBadge = (u.role === 'SUPER_ADMIN') ? '<span class="badge-role badge-role-super">SUPER ADMIN</span>'
-      : (u.role === 'REGIONAL_MANAGER') ? '<span class="badge-role badge-role-super" style="background:#2563EB;color:#FFF;">REGIONAL MGR</span>'
-      : (u.role === 'STORE_ADMIN') ? '<span class="badge-role badge-role-mgr">STORE ADMIN</span>'
+    var uRoleNorm = String(u.role || '').trim().toUpperCase();
+    var isIrrelevant = (validRoles.indexOf(uRoleNorm) === -1 || u.isValidRole === false);
+    var roleBadge = isIrrelevant ? '<span class="badge-role badge-role-invalid">IRRELEVANT: ' + escapeHtml(u.role || 'BLANK') + '</span>'
+      : (uRoleNorm === 'SUPER_ADMIN') ? '<span class="badge-role badge-role-super">SUPER ADMIN</span>'
+      : (uRoleNorm === 'REGIONAL_MANAGER') ? '<span class="badge-role badge-role-rm">REGIONAL MGR</span>'
+      : (uRoleNorm === 'STORE_ADMIN') ? '<span class="badge-role badge-role-mgr">STORE ADMIN</span>'
+      : (uRoleNorm === 'EXEMPT') ? '<span class="badge-role badge-role-exempt">EXEMPT</span>'
       : '<span class="badge-role badge-role-user">STAFF</span>';
 
     var store = cachedSuperAdminData.stores.find(function(s) { return s.storeId === u.assignedStoreId; });
     var storeName = store ? formatStoreName(store.storeName) : (u.assignedStoreId || 'Unassigned');
+
+    var tokenLine = (uRoleNorm === 'USER')
+      ? (' · Tokens: <strong>' + (u.regTokensBalance !== undefined ? u.regTokensBalance : 10) + ' / 10</strong>')
+      : '';
 
     html += 
       '<div class="activity-card-item" style="background: #FFFFFF;">' +
@@ -1478,7 +1891,7 @@ function applySuperAdminUsersFilter() {
         '</div>' +
         '<div style="font-size: 0.78rem; color: var(--ink-secondary); margin-bottom: 0.4rem; line-height: 1.4;">' +
           'Email: ' + escapeHtml(u.email) + '<br>' +
-          'Store: <strong>' + escapeHtml(storeName) + '</strong> · Status: <strong>' + escapeHtml(u.status) + '</strong>' +
+          'Store: <strong>' + escapeHtml(storeName) + '</strong> · Status: <strong>' + escapeHtml(u.status) + '</strong>' + tokenLine +
         '</div>' +
         '<div style="display: flex; justify-content: flex-end;">' +
           '<button type="button" class="btn-secondary btn-sm" onclick="openEditUserModal(\'' + u.email + '\')">Edit Access</button>' +
@@ -1502,12 +1915,14 @@ function openEditUserModal(userEmail) {
   var roleSelect = document.getElementById('edit-user-role');
   var storeSelect = document.getElementById('edit-user-store');
   var statusSelect = document.getElementById('edit-user-status');
+  var tokensInput = document.getElementById('edit-user-tokens');
 
   if (emailInput) emailInput.value = user.email;
   if (displayEmail) displayEmail.textContent = user.fullName ? user.fullName + ' (' + user.email + ')' : user.email;
   if (roleSelect) roleSelect.value = user.role || 'USER';
   if (storeSelect) storeSelect.value = user.assignedStoreId || '';
   if (statusSelect) statusSelect.value = user.status || 'ACTIVE';
+  if (tokensInput) tokensInput.value = (user.regTokensBalance !== undefined && user.regTokensBalance !== null) ? user.regTokensBalance : 10;
 
   if (modal) modal.classList.remove('hidden');
 }
@@ -1523,6 +1938,8 @@ function handleSuperAdminSubmitEditUser(e) {
   var role = document.getElementById('edit-user-role').value;
   var storeId = document.getElementById('edit-user-store').value;
   var status = document.getElementById('edit-user-status').value;
+  var tokensEl = document.getElementById('edit-user-tokens');
+  var tokensVal = tokensEl ? tokensEl.value : '';
   var btn = document.getElementById('btn-save-edit-user');
   var origText = btn ? btn.textContent : '';
   var callerEmail = getCurrentUserEmail();
@@ -1558,7 +1975,8 @@ function handleSuperAdminSubmitEditUser(e) {
       email: email,
       role: role,
       assignedStoreId: storeId,
-      status: status
+      status: status,
+      regTokensBalance: tokensVal
     });
 }
 
@@ -1568,16 +1986,23 @@ function handleSuperAdminSubmitEditUser(e) {
 
 function switchStoreAdminTab(tabName) {
   var tabLogs = document.getElementById('mgr-tab-logs');
+  var tabRequests = document.getElementById('mgr-tab-requests');
   var tabStaff = document.getElementById('mgr-tab-staff');
   var btnLogs = document.getElementById('mgr-tab-btn-logs');
+  var btnRequests = document.getElementById('mgr-tab-btn-requests');
   var btnStaff = document.getElementById('mgr-tab-btn-staff');
 
   if (tabLogs) tabLogs.classList.add('hidden');
+  if (tabRequests) tabRequests.classList.add('hidden');
   if (tabStaff) tabStaff.classList.add('hidden');
   if (btnLogs) btnLogs.classList.remove('active');
+  if (btnRequests) btnRequests.classList.remove('active');
   if (btnStaff) btnStaff.classList.remove('active');
 
-  if (tabName === 'staff') {
+  if (tabName === 'requests') {
+    if (tabRequests) tabRequests.classList.remove('hidden');
+    if (btnRequests) btnRequests.classList.add('active');
+  } else if (tabName === 'staff') {
     if (tabStaff) tabStaff.classList.remove('hidden');
     if (btnStaff) btnStaff.classList.add('active');
   } else {
@@ -1598,6 +2023,8 @@ function reloadStoreAdminData(onComplete) {
         cachedStoreAdminData.kpis = resp.kpis;
         cachedStoreAdminData.dateAttendance = resp.dateAttendance || cachedStoreAdminData.dateAttendance;
         cachedStoreAdminData.roster = resp.roster || [];
+        cachedStoreAdminData.leaves = resp.leaves || [];
+        cachedStoreAdminData.regularisations = resp.regularisations || [];
         renderStoreAdminUI();
         showToast("Store data refreshed.", "success");
       }
@@ -1650,10 +2077,22 @@ function renderStoreAdminUI() {
     var elIn = document.getElementById('mgr-kpi-in');
     var elOut = document.getElementById('mgr-kpi-out');
     var elStaff = document.getElementById('mgr-kpi-staff');
+    var el9h = document.getElementById('mgr-kpi-9h');
+    var el9hSub = document.getElementById('mgr-kpi-9h-sub');
 
     if (elIn) elIn.textContent = k.checkedInToday;
     if (elOut) elOut.textContent = k.checkedOutToday;
     if (elStaff) elStaff.textContent = k.totalStoreStaff;
+    if (el9h) el9h.textContent = k.completed9hToday !== undefined ? k.completed9hToday : 0;
+    if (el9hSub) {
+      var rate = k.nineHourRatePercent !== undefined ? k.nineHourRatePercent : 0;
+      var checkedUsers = k.checkedInUsersToday !== undefined ? k.checkedInUsersToday : 0;
+      el9hSub.textContent = rate + '% of ' + checkedUsers + ' checked-in';
+    }
+    var elOt = document.getElementById('mgr-kpi-ot');
+    var elOtSub = document.getElementById('mgr-kpi-ot-sub');
+    if (elOt) elOt.textContent = k.totalOvertimeFormattedToday || '0m';
+    if (elOtSub) elOtSub.textContent = (k.overtimeStaffToday || 0) + ' staff (9h 30m+)';
   }
 
   // Date-Grouped Attendance Feed
@@ -1661,13 +2100,16 @@ function renderStoreAdminUI() {
 
   // Store Staff Roster
   renderStoreAdminRosterList();
+
+  // Store Leaves (reviewable) & Regularisations (read-only)
+  renderAdminRequestsQueue('mgr', cachedStoreAdminData.leaves || [], cachedStoreAdminData.regularisations || [], false);
 }
 
 /**
  * Store Admin: Date Presets & Filter Actions
  */
 function handleStoreAdminDatePreset(preset) {
-  var buttons = document.querySelectorAll('#view-store-admin-dashboard .preset-pill');
+  var buttons = document.querySelectorAll('#mgr-tab-logs .preset-pills-row:not(.shift-filter-row) .preset-pill');
   buttons.forEach(function(btn) { btn.classList.remove('active'); });
   if (window.event && window.event.target) window.event.target.classList.add('active');
 
@@ -1731,11 +2173,20 @@ function fetchDateGroupedDataForStoreAdmin() {
     .getDateGroupedAttendance(params);
 }
 
+function handleStoreAdminShiftFilter(filterVal, btnEl) {
+  cachedStoreAdminData.dateAttendance.shiftFilter = filterVal || 'ALL';
+  var pills = document.querySelectorAll('#mgr-shift-filter-pills .preset-pill');
+  pills.forEach(function(p) { p.classList.remove('active'); });
+  if (btnEl) btnEl.classList.add('active');
+  renderStoreAdminDateFeed();
+}
+
 function renderStoreAdminDateFeed() {
   var feedEl = document.getElementById('mgr-logs-feed');
   var groups = (cachedStoreAdminData.dateAttendance && cachedStoreAdminData.dateAttendance.dateGroups) || [];
   var query = cachedStoreAdminData.dateAttendance.searchQuery || '';
-  renderDateGroupedAccordion(groups, feedEl, false, query);
+  var shiftFilter = cachedStoreAdminData.dateAttendance.shiftFilter || 'ALL';
+  renderDateGroupedAccordion(groups, feedEl, false, query, shiftFilter);
 }
 
 function renderStoreAdminRosterList() {
@@ -1853,6 +2304,15 @@ function renderUserUI(state) {
   var store = AppState.getSelectedStore();
   var rawStoreName = store ? store.storeName : '';
   var displayStoreName = formatStoreName(rawStoreName);
+  var curUser = state.currentUser || {};
+
+  // 0. Sidebar Identity Card
+  var navNameEl = document.getElementById('user-nav-name');
+  var navCodeEl = document.getElementById('user-nav-code');
+  var navStoreEl = document.getElementById('user-nav-store');
+  if (navNameEl) navNameEl.textContent = curUser.fullName || curUser.email || 'Team Member';
+  if (navCodeEl) navCodeEl.textContent = curUser.employeeCode || 'USER';
+  if (navStoreEl) navStoreEl.textContent = displayStoreName;
 
   // 1. Header Title: Formatted Mother Hub Name
   var headerTitle = document.getElementById('header-store-name');
@@ -1878,6 +2338,11 @@ function renderUserUI(state) {
   var trackerTodayDur = document.getElementById('tracker-total-today-dur');
   var trackerShiftsCount = document.getElementById('tracker-shifts-count');
   var trackerMiniShifts = document.getElementById('tracker-today-shifts-list');
+  var navDutyPill = document.getElementById('user-nav-duty-pill');
+  if (navDutyPill) {
+    if (shift.status === 'ON_DUTY') navDutyPill.classList.remove('hidden');
+    else navDutyPill.classList.add('hidden');
+  }
 
   if (shift.status === 'ON_DUTY' && shift.activeShift) {
     if (trackerDutyTitle) trackerDutyTitle.textContent = 'On Duty';
@@ -1990,8 +2455,65 @@ function renderUserUI(state) {
     }
   }
 
-  // 5. Personal Attendance History Ledger
-  renderPersonalHistory(state.pairedHistory || state.recentLogs);
+  // 5. Personal Attendance History + Overtime + Token/Leave Views
+  if (isUserHydrated || (state.pairedHistory && state.pairedHistory.length > 0)) {
+    renderUserHistoryView(state);
+  }
+
+  // 6. 9h Progress Meter + Overtime Indicator + Token Balance + Leaves & Regularisation Lists
+  updateUser9hProgressBar(state);
+  var otBadge = document.getElementById('tracker-ot-badge');
+  if (otBadge) {
+    if (shift.isOvertimeToday && shift.todayOvertimeMinutes > 0) {
+      otBadge.textContent = '+' + (shift.todayOvertimeFormatted || (shift.todayOvertimeMinutes + 'm')) + ' OT';
+      otBadge.classList.remove('hidden');
+    } else {
+      otBadge.classList.add('hidden');
+    }
+  }
+  renderUserOvertimeView(state);
+  renderUserTokenAndRequests(state);
+}
+
+var userHistoryFilter = 'ALL';
+
+function formatMinsCompact(mins) {
+  var m = Math.max(0, Math.round(Number(mins) || 0));
+  var h = Math.floor(m / 60);
+  var rem = m % 60;
+  return h > 0 ? (h + 'h ' + (rem < 10 ? '0' + rem : rem) + 'm') : (rem + 'm');
+}
+
+function updateUser9hProgressBar(state) {
+  var shift = (state && state.shiftStatus) ? state.shiftStatus : {};
+  var baseCompletedMins = Number(shift.totalTodayMinutes) || 0;
+  var activeExtraMins = (shift.status === 'ON_DUTY') ? Math.floor((Number(shiftElapsedSeconds) || 0) / 60) : 0;
+  var totalMins = baseCompletedMins + activeExtraMins;
+
+  var fillEl = document.getElementById('tracker-9h-progress-fill');
+  var statusEl = document.getElementById('tracker-9h-status-label');
+  var remEl = document.getElementById('tracker-9h-remaining-label');
+
+  var pct = Math.min(100, Math.round((totalMins / 540) * 100));
+  if (fillEl) {
+    fillEl.style.width = pct + '%';
+    fillEl.classList.remove('is-met', 'is-ot');
+    if (totalMins >= 570) fillEl.classList.add('is-ot');
+    else if (totalMins >= 540) fillEl.classList.add('is-met');
+  }
+  if (statusEl) {
+    statusEl.textContent = formatMinsCompact(totalMins) + ' of 9h 00m target';
+  }
+  if (remEl) {
+    if (totalMins >= 570) {
+      remEl.textContent = '+' + formatMinsCompact(totalMins - 540) + ' OT active';
+    } else if (totalMins >= 540) {
+      var toOt = 570 - totalMins;
+      remEl.textContent = '9h Met · ' + toOt + 'm to OT';
+    } else {
+      remEl.textContent = formatMinsCompact(540 - totalMins) + ' remaining';
+    }
+  }
 }
 
 /**
@@ -2161,7 +2683,8 @@ function handleSubmitPunch() {
         showToast(actionText + " successfully at " + formatStoreName(resp.storeName || store.storeName) + ".", "success");
         resetCapturedPhoto();
 
-        // Update reactive state directly from response payload
+        // Update reactive state directly from response payload (no full-screen re-auth flash)
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
         if (resp.shiftStatus) {
           AppState.setShiftStatus(resp.shiftStatus);
           setPunchType(resp.shiftStatus.status === 'ON_DUTY' ? 'CHECK_OUT' : 'CHECK_IN');
@@ -2169,10 +2692,8 @@ function handleSubmitPunch() {
         if (resp.pairedHistory) {
           AppState.setPairedHistory(resp.pairedHistory);
         }
-
-        reloadSessionData(user ? user.email : '', function() {
-          LiveSync.triggerImmediate();
-        });
+        renderUserUI(AppState.getState());
+        saveSessionSnapshot();
       } else {
         showToast("Submission failed: " + (resp ? resp.message : "Unknown error"), "error");
       }
@@ -2205,6 +2726,155 @@ function handleViewActiveCheckInPhoto() {
 /**
  * Render personal attendance ledger with paired Check-In & Check-Out records
  */
+function setUserHistoryFilter(filterKey) {
+  userHistoryFilter = filterKey || 'ALL';
+  var map = {
+    ALL: 'hist-filter-all',
+    MET_9H: 'hist-filter-met9h',
+    UNDER_9H: 'hist-filter-under9h',
+    INCOMPLETE: 'hist-filter-incomplete'
+  };
+  Object.keys(map).forEach(function(k) {
+    var btn = document.getElementById(map[k]);
+    if (btn) {
+      if (k === userHistoryFilter) btn.classList.add('active');
+      else btn.classList.remove('active');
+    }
+  });
+  renderUserHistoryView(AppState.getState());
+}
+
+function renderUserHistoryView(state) {
+  var hist = (state && (state.pairedHistory || state.recentLogs)) || [];
+  var isGrouped = hist.length > 0 && Array.isArray(hist[0].shifts);
+
+  var daysWorked = 0;
+  var met9hDays = 0;
+  var flaggedDays = 0;
+
+  if (isGrouped) {
+    daysWorked = hist.length;
+    hist.forEach(function(d) {
+      var mins = Number(d.totalDayMinutes) || 0;
+      var hasInc = (d.shifts || []).some(function(s) { return s.status === 'INCOMPLETE'; });
+      if (mins >= 540) met9hDays++;
+      if (hasInc) flaggedDays++;
+    });
+  }
+
+  var daysEl = document.getElementById('hist-stat-days');
+  var metEl = document.getElementById('hist-stat-9h');
+  var flagEl = document.getElementById('hist-stat-flagged');
+  var navHistBadge = document.getElementById('user-nav-history-badge');
+  if (daysEl) daysEl.textContent = daysWorked;
+  if (metEl) metEl.textContent = met9hDays;
+  if (flagEl) flagEl.textContent = flaggedDays;
+  if (navHistBadge) {
+    navHistBadge.textContent = flaggedDays;
+    if (flaggedDays > 0) navHistBadge.classList.remove('hidden');
+    else navHistBadge.classList.add('hidden');
+  }
+
+  var filtered = hist;
+  var activeHistFilter = userHistoryFilter || 'ALL';
+  if (isGrouped && activeHistFilter !== 'ALL') {
+    filtered = hist.filter(function(d) {
+      var mins = Number(d.totalDayMinutes) || 0;
+      var hasInc = (d.shifts || []).some(function(s) { return s.status === 'INCOMPLETE'; });
+      var hasCompleted = (d.shifts || []).some(function(s) { return s.status === 'COMPLETED'; });
+      if (activeHistFilter === 'MET_9H') return mins >= 540;
+      if (activeHistFilter === 'UNDER_9H') return hasCompleted && mins > 0 && mins < 540;
+      if (activeHistFilter === 'INCOMPLETE') return hasInc;
+      return true;
+    });
+  }
+  renderPersonalHistory(filtered);
+}
+
+function renderUserOvertimeView(state) {
+  var hist = (state && state.pairedHistory) || [];
+  var regs = (state && state.regularisations) || [];
+  var shift = (state && state.shiftStatus) || {};
+
+  var otDays = [];
+  var totalOtMins = 0;
+  if (hist.length > 0 && Array.isArray(hist[0].shifts)) {
+    hist.forEach(function(d) {
+      var otM = Number(d.overtimeMinutes) || 0;
+      if (d.isOvertime && otM > 0) {
+        otDays.push(d);
+        totalOtMins += otM;
+      }
+    });
+  }
+
+  var todayOtMins = Number(shift.todayOvertimeMinutes) || 0;
+  var totalEl = document.getElementById('ot-stat-total');
+  var daysEl = document.getElementById('ot-stat-days');
+  var todayEl = document.getElementById('ot-stat-today');
+  var navOtBadge = document.getElementById('user-nav-ot-badge');
+
+  if (totalEl) totalEl.textContent = formatMinsCompact(totalOtMins);
+  if (daysEl) daysEl.textContent = otDays.length;
+  if (todayEl) todayEl.textContent = todayOtMins > 0 ? ('+' + formatMinsCompact(todayOtMins)) : '0m';
+  if (navOtBadge) {
+    if (totalOtMins > 0) {
+      navOtBadge.textContent = '+' + formatMinsCompact(totalOtMins);
+      navOtBadge.classList.remove('hidden');
+    } else {
+      navOtBadge.classList.add('hidden');
+    }
+  }
+
+  var otListEl = document.getElementById('user-overtime-list');
+  if (otListEl) {
+    if (otDays.length === 0) {
+      otListEl.innerHTML = '<div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No qualifying overtime shifts (&ge; 9h 30m) in the last 30 days.</div>';
+    } else {
+      var oHtml = '';
+      otDays.forEach(function(d) {
+        var isReg = (d.shifts || []).some(function(s) { return s.verificationStatus === 'REGULARISED_BY_SUPER_ADMIN'; });
+        oHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(d.dateFormatted || d.dateStr) + '</strong></div>' +
+              '<span class="badge-shift-ot">+' + escapeHtml(d.overtimeFormatted || formatMinsCompact(d.overtimeMinutes)) + ' OT</span>' +
+            '</div>' +
+            '<div class="activity-row-bottom" style="margin-top:0.35rem;">' +
+              '<span class="activity-time-text">Day Total: ' + escapeHtml(d.totalDayFormatted || formatMinsCompact(d.totalDayMinutes)) + ' · ' + (isReg ? 'Regularised' : 'Auto-Logged') + '</span>' +
+            '</div>' +
+          '</div>';
+      });
+      otListEl.innerHTML = oHtml;
+    }
+  }
+
+  var otClaimsEl = document.getElementById('user-ot-claims-list');
+  if (otClaimsEl) {
+    var otClaims = regs.filter(function(r) { return String(r.issueType || '').toUpperCase() === 'OVERTIME_CLAIM'; });
+    if (otClaims.length === 0) {
+      otClaimsEl.innerHTML = '<div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No overtime claims submitted. Use "Raise OT Claim" if a shift adjustment is needed.</div>';
+    } else {
+      var cHtml = '';
+      otClaims.forEach(function(rg) {
+        var stClass = (rg.status === 'APPROVED') ? 'inside' : (rg.status === 'REJECTED' ? 'outside' : 'checking');
+        cHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(rg.targetDate) + '</strong></div>' +
+              '<span class="badge-status ' + stClass + '">' + escapeHtml(rg.status) + '</span>' +
+            '</div>' +
+            '<div style="font-size: 0.76rem; color: var(--text-secondary); margin: 0.25rem 0;">' +
+              escapeHtml(rg.requestedInTime || '--') + ' → ' + escapeHtml(rg.requestedOutTime || '--') + ' · ' + escapeHtml(rg.reason) +
+            '</div>' +
+            (rg.reviewNote ? '<div style="font-size: 0.72rem; color: var(--text-muted);">Super Admin Note: ' + escapeHtml(rg.reviewNote) + '</div>' : '') +
+          '</div>';
+      });
+      otClaimsEl.innerHTML = cHtml;
+    }
+  }
+}
+
 function renderPersonalHistory(history) {
   var listEl = document.getElementById('personal-history-list');
   if (!listEl) return;
@@ -2260,7 +2930,11 @@ function renderPersonalHistory(history) {
       '<div class="day-ledger-card">' +
         '<div class="day-ledger-header">' +
           '<div class="day-ledger-date">' + escapeHtml(day.dateFormatted) + '</div>' +
-          '<div class="day-total-badge">' + escapeHtml(day.totalDayFormatted || '0h 00m') + '</div>' +
+          '<div style="display:flex;align-items:center;gap:0.35rem;flex-wrap:wrap;">' +
+            ((Number(day.totalDayMinutes) >= 540) ? '<span class="badge-shift-9h">9H Met</span>' : '') +
+            ((day.isOvertime && day.overtimeMinutes > 0) ? '<span class="badge-shift-ot">+' + escapeHtml(day.overtimeFormatted || formatMinsCompact(day.overtimeMinutes)) + ' OT</span>' : '') +
+            '<div class="day-total-badge">' + escapeHtml(day.totalDayFormatted || '0h 00m') + '</div>' +
+          '</div>' +
         '</div>' +
         '<div class="day-shifts-list">';
 
@@ -2296,10 +2970,16 @@ function renderPersonalHistory(history) {
           photoActions = '<button type="button" class="btn-secondary btn-xs" onclick="openPhotoModal(\'' + shift.checkOutPhotoUrl + '\', \'Check-Out Photo\')">View Exit Photo</button>';
         }
 
+        var regAction = '';
+        if (isIncomplete || (isCompleted && Number(shift.durationMinutes) < 540)) {
+          var sugIssue = isIncomplete ? 'MISSED_CHECK_OUT' : 'SHIFT_CORRECTION';
+          regAction = '<button type="button" class="btn-secondary btn-xs" onclick="openRegulariseWithPrefill(\'' + escapeHtml(day.dateStr || '') + '\', \'' + sugIssue + '\')">Regularise</button>';
+        }
+
         html += 
           '<div class="paired-shift-item ' + (isIncomplete ? 'shift-incomplete' : (isOnDuty ? 'shift-onduty' : '')) + '">' +
             '<div class="paired-shift-top">' +
-              '<span class="paired-shift-store">' + escapeHtml(displayStore) + '</span>' +
+              '<span class="paired-shift-store">' + escapeHtml(displayStore) + (shift.isOvernight ? '<span class="badge-overnight">Overnight</span>' : '') + '</span>' +
               '<span class="badge-status ' + badgeClass + '">' + badgeText + '</span>' +
             '</div>' +
             '<div class="shift-times-row">' +
@@ -2316,7 +2996,7 @@ function renderPersonalHistory(history) {
                 '<span class="badge-duration">' + escapeHtml(shift.durationFormatted || '--') + '</span>' +
               '</div>' +
             '</div>' +
-            (photoActions ? '<div class="paired-shift-actions">' + photoActions + '</div>' : '') +
+            ((photoActions || regAction) ? '<div class="paired-shift-actions">' + photoActions + regAction + '</div>' : '') +
           '</div>';
       });
     }
@@ -2335,20 +3015,28 @@ function renderPersonalHistory(history) {
 
 function switchRegionalManagerTab(tab) {
   var logsTabBtn = document.getElementById('rm-tab-btn-logs');
+  var reqTabBtn = document.getElementById('rm-tab-btn-requests');
   var rosterTabBtn = document.getElementById('rm-tab-btn-roster');
   var logsTab = document.getElementById('rm-tab-logs');
+  var reqTab = document.getElementById('rm-tab-requests');
   var rosterTab = document.getElementById('rm-tab-roster');
 
-  if (tab === 'roster') {
-    if (logsTabBtn) logsTabBtn.classList.remove('active');
+  if (logsTabBtn) logsTabBtn.classList.remove('active');
+  if (reqTabBtn) reqTabBtn.classList.remove('active');
+  if (rosterTabBtn) rosterTabBtn.classList.remove('active');
+  if (logsTab) logsTab.classList.add('hidden');
+  if (reqTab) reqTab.classList.add('hidden');
+  if (rosterTab) rosterTab.classList.add('hidden');
+
+  if (tab === 'requests') {
+    if (reqTabBtn) reqTabBtn.classList.add('active');
+    if (reqTab) reqTab.classList.remove('hidden');
+  } else if (tab === 'roster') {
     if (rosterTabBtn) rosterTabBtn.classList.add('active');
-    if (logsTab) logsTab.classList.add('hidden');
     if (rosterTab) rosterTab.classList.remove('hidden');
   } else {
     if (logsTabBtn) logsTabBtn.classList.add('active');
-    if (rosterTabBtn) rosterTabBtn.classList.remove('active');
     if (logsTab) logsTab.classList.remove('hidden');
-    if (rosterTab) rosterTab.classList.add('hidden');
   }
 }
 
@@ -2365,11 +3053,15 @@ function renderRegionalManagerUI() {
   var kpiOnDuty = document.getElementById('rm-kpi-onduty');
   var kpiCheckedIn = document.getElementById('rm-kpi-checkedin');
   var kpiTotalStaff = document.getElementById('rm-kpi-totalstaff');
+  var kpiOt = document.getElementById('rm-kpi-ot');
+  var kpiOtSub = document.getElementById('rm-kpi-ot-sub');
 
   if (kpiHubs) kpiHubs.textContent = stores.length;
   if (kpiOnDuty) kpiOnDuty.textContent = kpis.activeOnDuty || 0;
   if (kpiCheckedIn) kpiCheckedIn.textContent = kpis.checkedInToday || 0;
   if (kpiTotalStaff) kpiTotalStaff.textContent = kpis.totalStaff || (data.roster ? data.roster.length : 0);
+  if (kpiOt) kpiOt.textContent = kpis.totalOvertimeFormattedToday || '0m';
+  if (kpiOtSub) kpiOtSub.textContent = (kpis.overtimeStaffToday || 0) + ' staff (9h 30m+)';
 
   // Render Hub Selector Pills & dropdowns
   renderRMHubSelector();
@@ -2388,6 +3080,7 @@ function renderRegionalManagerUI() {
   // Render Feeds
   renderRMDateFeed();
   renderRMRosterTable();
+  renderAdminRequestsQueue('rm', data.leaves || [], data.regularisations || [], false);
 }
 
 function renderRMHubSelector() {
@@ -2926,5 +3619,423 @@ function closeDualPhotoModal() {
   if (modal) modal.classList.add('hidden');
   if (inImg) { inImg.src = ''; inImg.classList.add('hidden'); }
   if (outImg) { outImg.src = ''; outImg.classList.add('hidden'); }
+}
+
+/* ==========================================================================
+   LEAVE MANAGEMENT, TOKEN-GATED REGULARISATION & OVERTIME CONTROLLERS
+   ========================================================================== */
+
+function switchUserPortalTab(tab) {
+  var tabs = ['punch', 'history', 'overtime', 'leaves', 'reg'];
+  var activeTab = tabs.indexOf(tab) > -1 ? tab : 'punch';
+
+  tabs.forEach(function(key) {
+    var pane = document.getElementById('user-tab-' + key);
+    var sideBtn = document.getElementById('user-nav-btn-' + key);
+    var mobBtn = document.getElementById('user-mnav-btn-' + key);
+    if (pane) {
+      if (key === activeTab) pane.classList.remove('hidden');
+      else pane.classList.add('hidden');
+    }
+    if (sideBtn) {
+      if (key === activeTab) sideBtn.classList.add('active');
+      else sideBtn.classList.remove('active');
+    }
+    if (mobBtn) {
+      if (key === activeTab) mobBtn.classList.add('active');
+      else mobBtn.classList.remove('active');
+    }
+  });
+
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openRegulariseWithPrefill(dateStr, issueType) {
+  switchUserPortalTab('reg');
+  var dateEl = document.getElementById('reg-target-date');
+  var issueEl = document.getElementById('reg-issue-type');
+  if (dateEl && dateStr) dateEl.value = dateStr;
+  if (issueEl && issueType) issueEl.value = issueType;
+  updateRegDurationPreview();
+}
+
+function updateLeavePreview() {
+  var startEl = document.getElementById('leave-start-date');
+  var endEl = document.getElementById('leave-end-date');
+  var prevEl = document.getElementById('leave-days-preview');
+  var warnEl = document.getElementById('leave-overlap-warn');
+  if (!startEl || !endEl) return;
+
+  var sVal = startEl.value;
+  var eVal = endEl.value || sVal;
+  if (sVal && !endEl.value) endEl.value = sVal;
+
+  if (!sVal || !eVal || eVal < sVal) {
+    if (prevEl) prevEl.classList.add('hidden');
+    if (warnEl) warnEl.classList.add('hidden');
+    return;
+  }
+
+  var days = Math.max(1, Math.round((new Date(eVal + 'T00:00:00Z').getTime() - new Date(sVal + 'T00:00:00Z').getTime()) / 86400000) + 1);
+  if (prevEl) {
+    prevEl.textContent = days + (days === 1 ? ' day' : ' days');
+    prevEl.classList.remove('hidden');
+  }
+
+  if (warnEl) {
+    var leaves = (AppState.getState().leaves) || [];
+    var clash = leaves.find(function(lv) {
+      return (lv.status === 'PENDING' || lv.status === 'APPROVED') && (sVal <= lv.endDate && eVal >= lv.startDate);
+    });
+    if (clash) {
+      warnEl.textContent = 'Overlaps with an existing ' + clash.status + ' leave (' + clash.startDate + ' to ' + clash.endDate + ').';
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
+  }
+}
+
+function updateRegDurationPreview() {
+  var inEl = document.getElementById('reg-in-time');
+  var outEl = document.getElementById('reg-out-time');
+  var prevEl = document.getElementById('reg-duration-preview');
+  if (!inEl || !outEl || !prevEl) return;
+
+  var inV = inEl.value;
+  var outV = outEl.value;
+  if (!inV || !outV) {
+    prevEl.classList.add('hidden');
+    return;
+  }
+
+  var parseM = function(t) {
+    var p = String(t).split(':');
+    return (p.length >= 2) ? (parseInt(p[0], 10) * 60 + parseInt(p[1], 10)) : null;
+  };
+  var inM = parseM(inV);
+  var outM = parseM(outV);
+  if (inM === null || outM === null) {
+    prevEl.classList.add('hidden');
+    return;
+  }
+  var isOvernightReg = (outM < inM);
+  var dur = !isOvernightReg ? (outM - inM) : ((1440 - inM) + outM);
+  var otM = (dur >= 570) ? (dur - 540) : 0;
+  prevEl.textContent = formatMinsCompact(dur) + (isOvernightReg ? ' (+1d)' : '') + (otM > 0 ? (' · +' + formatMinsCompact(otM) + ' OT') : '');
+  prevEl.classList.remove('hidden');
+}
+
+function renderUserTokenAndRequests(state) {
+  var tokenInfo = state.tokenInfo || { balance: 10, maxTokens: 10, cycle: '' };
+  var bal = (tokenInfo.balance !== undefined && tokenInfo.balance !== null) ? Number(tokenInfo.balance) : 10;
+  var maxT = Number(tokenInfo.maxTokens) || 10;
+
+  var pillEl = document.getElementById('user-tab-token-pill');
+  var mobPillEl = document.getElementById('user-mnav-token-pill');
+  var badgeEl = document.getElementById('user-token-balance-badge');
+  var cycleEl = document.getElementById('user-token-cycle-label');
+  var pipsEl = document.getElementById('user-token-pips');
+  var submitRegBtn = document.getElementById('btn-submit-reg');
+
+  if (pillEl) pillEl.textContent = bal;
+  if (mobPillEl) mobPillEl.textContent = bal;
+  if (badgeEl) badgeEl.textContent = bal + ' / ' + maxT + ' Tokens';
+  if (cycleEl && tokenInfo.cycle) {
+    cycleEl.textContent = 'Cycle ' + tokenInfo.cycle + ' · Resets to ' + maxT + ' monthly';
+  }
+  if (pipsEl) {
+    var pipHtml = '';
+    for (var i = 0; i < maxT; i++) {
+      pipHtml += '<span class="token-pip' + (i >= bal ? ' used' : '') + '"></span>';
+    }
+    pipsEl.innerHTML = pipHtml;
+  }
+  if (submitRegBtn) {
+    submitRegBtn.disabled = (bal < 1);
+    submitRegBtn.textContent = (bal < 1) ? 'No Tokens Remaining This Month' : 'Submit Regularisation (1 Token)';
+  }
+
+  // Leave KPI Summary + List
+  var leaves = state.leaves || [];
+  var pendingLeavesCount = 0;
+  var approvedLeaveDays = 0;
+  leaves.forEach(function(lv) {
+    if (lv.status === 'PENDING') pendingLeavesCount++;
+    if (lv.status === 'APPROVED') approvedLeaveDays += (Number(lv.daysCount) || 1);
+  });
+  var lPendEl = document.getElementById('leave-stat-pending');
+  var lAppEl = document.getElementById('leave-stat-approved');
+  var lTotEl = document.getElementById('leave-stat-total');
+  var navLeaveBadge = document.getElementById('user-nav-leave-badge');
+  if (lPendEl) lPendEl.textContent = pendingLeavesCount;
+  if (lAppEl) lAppEl.textContent = approvedLeaveDays;
+  if (lTotEl) lTotEl.textContent = leaves.length;
+  if (navLeaveBadge) {
+    navLeaveBadge.textContent = pendingLeavesCount;
+    if (pendingLeavesCount > 0) navLeaveBadge.classList.remove('hidden');
+    else navLeaveBadge.classList.add('hidden');
+  }
+
+  // Render My Leave Requests
+  var leavesEl = document.getElementById('user-leaves-list');
+  if (leavesEl) {
+    if (leaves.length === 0) {
+      leavesEl.innerHTML = '<div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests yet.</div>';
+    } else {
+      var lHtml = '';
+      leaves.forEach(function(lv) {
+        var stClass = (lv.status === 'APPROVED') ? 'inside' : ((lv.status === 'REJECTED' || lv.status === 'CANCELLED') ? 'outside' : 'checking');
+        lHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(lv.leaveType) + '</strong> · ' + escapeHtml(lv.startDate) + (lv.endDate !== lv.startDate ? ' → ' + escapeHtml(lv.endDate) : '') + ' (' + (lv.daysCount || 1) + 'd)</div>' +
+              '<span class="badge-status ' + stClass + '">' + escapeHtml(lv.status) + '</span>' +
+            '</div>' +
+            '<div style="font-size: 0.78rem; color: var(--text-secondary); margin: 0.25rem 0;">' + escapeHtml(lv.reason) + '</div>' +
+            (lv.reviewNote ? '<div style="font-size: 0.72rem; color: var(--text-muted);">Note: ' + escapeHtml(lv.reviewNote) + '</div>' : '') +
+            (lv.status === 'PENDING' ? '<div style="display:flex;justify-content:flex-end;margin-top:0.35rem;"><button type="button" class="btn-secondary btn-xs" onclick="handleUserCancelLeave(\'' + escapeHtml(lv.leaveId) + '\')">Cancel</button></div>' : '') +
+          '</div>';
+      });
+      leavesEl.innerHTML = lHtml;
+    }
+  }
+
+  // Render My Regularisation Requests
+  var regsEl = document.getElementById('user-regs-list');
+  if (regsEl) {
+    var regs = state.regularisations || [];
+    if (regs.length === 0) {
+      regsEl.innerHTML = '<div style="text-align: center; padding: 1.25rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests yet.</div>';
+    } else {
+      var rHtml = '';
+      regs.forEach(function(rg) {
+        var stClass = (rg.status === 'APPROVED') ? 'inside' : (rg.status === 'REJECTED' ? 'outside' : 'checking');
+        rHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(rg.issueType) + '</strong> · ' + escapeHtml(rg.targetDate) + '</div>' +
+              '<span class="badge-status ' + stClass + '">' + escapeHtml(rg.status) + '</span>' +
+            '</div>' +
+            '<div style="font-size: 0.76rem; color: var(--text-secondary); margin: 0.25rem 0;">' +
+              'Requested: ' + escapeHtml(rg.requestedInTime || '--') + ' → ' + escapeHtml(rg.requestedOutTime || '--') + ' · Tokens Used: 1<br>' +
+              escapeHtml(rg.reason) +
+            '</div>' +
+            (rg.reviewNote ? '<div style="font-size: 0.72rem; color: var(--text-muted);">Super Admin Note: ' + escapeHtml(rg.reviewNote) + '</div>' : '') +
+          '</div>';
+      });
+      regsEl.innerHTML = rHtml;
+    }
+  }
+}
+
+function handleUserSubmitLeave(e) {
+  e.preventDefault();
+  var btn = document.getElementById('btn-submit-leave');
+  var orig = btn ? btn.textContent : 'Submit Leave Request';
+  if (btn) { btn.disabled = true; btn.classList.add('btn-loading'); btn.textContent = 'Submitting...'; }
+
+  var payload = {
+    callerEmail: getCurrentUserEmail(),
+    leaveType: document.getElementById('leave-type').value,
+    startDate: document.getElementById('leave-start-date').value,
+    endDate: document.getElementById('leave-end-date').value,
+    reason: document.getElementById('leave-reason').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = orig; }
+      if (resp && resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        document.getElementById('leave-reason').value = '';
+        AppState.setState(function(s) { s.leaves = resp.leaves || []; });
+        renderUserUI(AppState.getState());
+        updateLeavePreview();
+        saveSessionSnapshot();
+        showToast('Leave request submitted (' + (resp.daysCount || 1) + ' day(s)).', 'success');
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = orig; }
+      showToast('Leave Error: ' + (err.message || err), 'error');
+    })
+    .submitLeaveRequest(payload);
+}
+
+function handleUserCancelLeave(leaveId) {
+  if (!confirm('Cancel this pending leave request?')) return;
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (resp && resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        AppState.setState(function(s) { s.leaves = resp.leaves || []; });
+        renderUserUI(AppState.getState());
+        saveSessionSnapshot();
+        showToast('Leave request cancelled.', 'info');
+      }
+    })
+    .withFailureHandler(function(err) {
+      showToast('Cancel failed: ' + (err.message || err), 'error');
+    })
+    .cancelLeaveRequest({ callerEmail: getCurrentUserEmail(), leaveId: leaveId });
+}
+
+function handleUserSubmitRegularisation(e) {
+  e.preventDefault();
+  var btn = document.getElementById('btn-submit-reg');
+  var orig = btn ? btn.textContent : 'Submit Regularisation (1 Token)';
+  if (btn) { btn.disabled = true; btn.classList.add('btn-loading'); btn.textContent = 'Submitting...'; }
+
+  var payload = {
+    callerEmail: getCurrentUserEmail(),
+    targetDate: document.getElementById('reg-target-date').value,
+    issueType: document.getElementById('reg-issue-type').value,
+    requestedInTime: document.getElementById('reg-in-time').value,
+    requestedOutTime: document.getElementById('reg-out-time').value,
+    reason: document.getElementById('reg-reason').value
+  };
+
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = orig; }
+      if (resp && resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        document.getElementById('reg-reason').value = '';
+        AppState.setState(function(s) {
+          if (resp.tokenInfo) s.tokenInfo = resp.tokenInfo;
+          if (resp.regularisations) s.regularisations = resp.regularisations;
+        });
+        renderUserUI(AppState.getState());
+        updateRegDurationPreview();
+        saveSessionSnapshot();
+        showToast('Regularisation raised. ' + resp.remainingTokens + ' token(s) remaining this month.', 'success');
+      }
+    })
+    .withFailureHandler(function(err) {
+      if (btn) { btn.disabled = false; btn.classList.remove('btn-loading'); btn.textContent = orig; }
+      showToast('Regularisation Error: ' + (err.message || err), 'error');
+    })
+    .submitRegularisationRequest(payload);
+}
+
+function renderAdminRequestsQueue(prefix, leaves, regularisations, canApproveRegularisations) {
+  var leavesEl = document.getElementById(prefix + '-leaves-list');
+  var regsEl = document.getElementById(prefix + '-regs-list');
+  var badgeEl = document.getElementById(prefix === 'sa' ? 'sa-approvals-badge' : (prefix + '-requests-badge'));
+
+  var pendingLeaves = (leaves || []).filter(function(l) { return l.status === 'PENDING'; }).length;
+  var pendingRegs = (regularisations || []).filter(function(r) { return r.status === 'PENDING'; }).length;
+  var badgeCount = canApproveRegularisations ? (pendingLeaves + pendingRegs) : pendingLeaves;
+  if (badgeEl) {
+    badgeEl.textContent = badgeCount;
+    if (badgeCount > 0) badgeEl.classList.remove('hidden');
+    else badgeEl.classList.add('hidden');
+  }
+
+  if (leavesEl) {
+    if (!leaves || leaves.length === 0) {
+      leavesEl.innerHTML = '<div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests found.</div>';
+    } else {
+      var lHtml = '';
+      leaves.forEach(function(lv) {
+        var stClass = (lv.status === 'APPROVED') ? 'inside' : ((lv.status === 'REJECTED' || lv.status === 'CANCELLED') ? 'outside' : 'checking');
+        var actions = (lv.status === 'PENDING')
+          ? '<div style="display:flex;gap:0.4rem;justify-content:flex-end;margin-top:0.5rem;">' +
+              '<button type="button" class="btn-primary btn-xs" onclick="handleAdminReviewLeave(\'' + escapeHtml(lv.leaveId) + '\', \'APPROVED\')">Approve</button>' +
+              '<button type="button" class="btn-danger btn-xs" onclick="handleAdminReviewLeave(\'' + escapeHtml(lv.leaveId) + '\', \'REJECTED\')">Reject</button>' +
+            '</div>'
+          : '';
+        lHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(lv.fullName || lv.email) + '</strong> <span style="font-size:0.75rem;color:var(--text-muted);">(' + escapeHtml(lv.leaveType) + ' · ' + (lv.daysCount || 1) + 'd)</span></div>' +
+              '<span class="badge-status ' + stClass + '">' + escapeHtml(lv.status) + '</span>' +
+            '</div>' +
+            '<div style="font-size:0.78rem;color:var(--text-secondary);">' +
+              escapeHtml(formatStoreName(lv.storeName || lv.storeId)) + ' · ' + escapeHtml(lv.startDate) + (lv.endDate !== lv.startDate ? ' → ' + escapeHtml(lv.endDate) : '') + '<br>' +
+              escapeHtml(lv.reason) +
+            '</div>' +
+            actions +
+          '</div>';
+      });
+      leavesEl.innerHTML = lHtml;
+    }
+  }
+
+  if (regsEl) {
+    if (!regularisations || regularisations.length === 0) {
+      regsEl.innerHTML = '<div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests found.</div>';
+    } else {
+      var rHtml = '';
+      regularisations.forEach(function(rg) {
+        var stClass = (rg.status === 'APPROVED') ? 'inside' : (rg.status === 'REJECTED' ? 'outside' : 'checking');
+        var actions = (canApproveRegularisations && rg.status === 'PENDING')
+          ? '<div style="display:flex;gap:0.4rem;justify-content:flex-end;margin-top:0.5rem;">' +
+              '<button type="button" class="btn-primary btn-xs" onclick="handleSuperAdminReviewRegularisation(\'' + escapeHtml(rg.regId) + '\', \'APPROVED\')">Approve &amp; Regularise</button>' +
+              '<button type="button" class="btn-danger btn-xs" onclick="handleSuperAdminReviewRegularisation(\'' + escapeHtml(rg.regId) + '\', \'REJECTED\')">Reject</button>' +
+            '</div>'
+          : (!canApproveRegularisations && rg.status === 'PENDING'
+              ? '<div style="font-size:0.72rem;color:var(--text-muted);margin-top:0.35rem;">Awaiting Super Admin approval</div>'
+              : '');
+        rHtml +=
+          '<div class="activity-card-item">' +
+            '<div class="activity-row-top">' +
+              '<div class="activity-store-name"><strong>' + escapeHtml(rg.fullName || rg.email) + '</strong> <span style="font-size:0.75rem;color:var(--text-muted);">(' + escapeHtml(rg.issueType) + ')</span></div>' +
+              '<span class="badge-status ' + stClass + '">' + escapeHtml(rg.status) + '</span>' +
+            '</div>' +
+            '<div style="font-size:0.78rem;color:var(--text-secondary);">' +
+              escapeHtml(formatStoreName(rg.storeName || rg.storeId)) + ' · Date: <strong>' + escapeHtml(rg.targetDate) + '</strong><br>' +
+              'Requested: ' + escapeHtml(rg.requestedInTime || '--') + ' → ' + escapeHtml(rg.requestedOutTime || '--') + ' · 1 Token Used<br>' +
+              escapeHtml(rg.reason) +
+            '</div>' +
+            actions +
+          '</div>';
+      });
+      regsEl.innerHTML = rHtml;
+    }
+  }
+}
+
+function handleAdminReviewLeave(leaveId, decision) {
+  var note = prompt('Optional review note for ' + decision + ':', '') || '';
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (resp && resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        showToast('Leave ' + decision.toLowerCase() + '.', 'success');
+        LiveSync.triggerImmediate(true);
+      }
+    })
+    .withFailureHandler(function(err) {
+      showToast('Leave review error: ' + (err.message || err), 'error');
+    })
+    .reviewLeaveRequest({
+      callerEmail: getCurrentUserEmail(),
+      leaveId: leaveId,
+      decision: decision,
+      reviewNote: note
+    });
+}
+
+function handleSuperAdminReviewRegularisation(regId, decision) {
+  var note = prompt('Optional review note for ' + decision + ':', '') || '';
+  google.script.run
+    .withSuccessHandler(function(resp) {
+      if (resp && resp.success) {
+        if (resp.syncVersion) currentSyncVersion = resp.syncVersion;
+        showToast('Regularisation ' + decision.toLowerCase() + (decision === 'APPROVED' ? ' & applied to logs.' : '.'), 'success');
+        LiveSync.triggerImmediate(true);
+      }
+    })
+    .withFailureHandler(function(err) {
+      showToast('Regularisation review error: ' + (err.message || err), 'error');
+    })
+    .reviewRegularisationRequest({
+      callerEmail: getCurrentUserEmail(),
+      regId: regId,
+      decision: decision,
+      reviewNote: note
+    });
 }
 </script>

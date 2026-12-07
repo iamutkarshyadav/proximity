@@ -7,10 +7,14 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="description" content="Proximity - Geofenced Attendance Verification Platform">
 
-    <!-- Neo-Brutalist Typography: Plus Jakarta Sans & JetBrains Mono -->
+    <!-- Neo-Brutalist Typography: Plus Jakarta Sans & JetBrains Mono (Non-Blocking) -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+    <noscript><link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet"></noscript>
+
+    <!-- SSR Auth Bootstrap (0ms Workspace SSO / Zero-Trip Anonymous Detection) -->
+    <script>window.__BOOTSTRAP_AUTH__ = <?!= typeof bootstrapJson !== 'undefined' ? bootstrapJson : '{"hasServerSession":false,"auth":null}' ?>;</script>
 
     <!-- Design System Tokens & Component Styles -->
     <?!= include('Styles'); ?>
@@ -92,8 +96,26 @@
           </button>
         </div>
 
+        <!-- Dedicated Non-Shift / Exempt Account View -->
+        <div id="view-exempt-account" class="ui-card error-card hidden" style="border-color: var(--border-medium);">
+          <div class="error-card-badge" style="background: #F1F5F9; color: #334155;">NON-SHIFT ACCOUNT</div>
+          <div class="error-card-title">Exempt from Attendance</div>
+          <div class="error-card-email-box">
+            <span id="exempt-account-email">user@company.com</span>
+          </div>
+          <p class="error-card-desc">
+            Your account is configured with the <strong>EXEMPT</strong> role and is excluded from geofenced shift tracking and 9-hour shift KPIs.
+          </p>
+          <button type="button" class="btn-secondary btn-sm" onclick="showAuthPromptManual()" style="margin-top: 1.25rem; width: 100%;">
+            Switch Corporate Email
+          </button>
+        </div>
+
         <!-- Role 1: Ground Staff & Hub Managers Check-In UI (Punches attendance) -->
         <?!= include('UserDashboard'); ?>
+
+        <!-- Role 1B: Store Admin Dashboard (Scoped Store Monitoring & 9h Shift Tracking) -->
+        <?!= include('StoreAdminDashboard'); ?>
 
         <!-- Role 2: Regional Manager Dashboard (Multi-Hub Cluster Operations & Roster Upload) -->
         <?!= include('RegionalManagerDashboard'); ?>
@@ -331,7 +353,9 @@
               <select id="edit-user-role" class="ui-select" required>
                 <option value="USER">USER (Ground Staff)</option>
                 <option value="STORE_ADMIN">STORE_ADMIN (Store Manager)</option>
+                <option value="REGIONAL_MANAGER">REGIONAL_MANAGER (Regional Manager)</option>
                 <option value="SUPER_ADMIN">SUPER_ADMIN (Master Admin)</option>
+                <option value="EXEMPT">EXEMPT (Non-Shift / Excluded)</option>
               </select>
             </div>
             <div style="margin-bottom: 0.75rem;">
@@ -346,6 +370,10 @@
                 <option value="ACTIVE">ACTIVE</option>
                 <option value="INACTIVE">INACTIVE</option>
               </select>
+            </div>
+            <div style="margin-bottom: 0.75rem;">
+              <label class="ui-label" for="edit-user-tokens">Monthly Regularisation Tokens (USER only)</label>
+              <input type="number" id="edit-user-tokens" class="ui-input" min="0" max="50" placeholder="10">
             </div>
           </div>
           <div class="modal-footer">

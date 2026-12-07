@@ -17,7 +17,7 @@
       </div>
     </div>
 
-    <div class="store-kpi-row">
+    <div class="store-kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));">
       <div class="store-kpi-tile">
         <div class="store-kpi-label">Checked In</div>
         <div id="mgr-kpi-in" class="store-kpi-value text-green">0</div>
@@ -25,6 +25,16 @@
       <div class="store-kpi-tile">
         <div class="store-kpi-label">Checked Out</div>
         <div id="mgr-kpi-out" class="store-kpi-value text-orange">0</div>
+      </div>
+      <div class="store-kpi-tile">
+        <div class="store-kpi-label">9h Shifts Done</div>
+        <div id="mgr-kpi-9h" class="store-kpi-value text-green">0</div>
+        <div id="mgr-kpi-9h-sub" class="kpi-sub">0% of checked-in</div>
+      </div>
+      <div class="store-kpi-tile">
+        <div class="store-kpi-label">Overtime Today</div>
+        <div id="mgr-kpi-ot" class="store-kpi-value" style="color: #6D28D9;">0m</div>
+        <div id="mgr-kpi-ot-sub" class="kpi-sub">0 staff (9h 30m+)</div>
       </div>
       <div class="store-kpi-tile">
         <div class="store-kpi-label">Store Staff</div>
@@ -37,6 +47,9 @@
   <div class="admin-tab-bar">
     <button type="button" id="mgr-tab-btn-logs" class="admin-tab-btn active" onclick="switchStoreAdminTab('logs')">
       Attendance
+    </button>
+    <button type="button" id="mgr-tab-btn-requests" class="admin-tab-btn" onclick="switchStoreAdminTab('requests')">
+      Leaves &amp; Requests <span id="mgr-requests-badge" class="token-pill hidden">0</span>
     </button>
     <button type="button" id="mgr-tab-btn-staff" class="admin-tab-btn" onclick="switchStoreAdminTab('staff')">
       Staff Roster
@@ -60,6 +73,16 @@
           <button type="button" class="preset-pill" onclick="handleStoreAdminDatePreset('ALL')">All Time</button>
         </div>
 
+        <div class="preset-pills-row shift-filter-row" id="mgr-shift-filter-pills">
+          <span class="ui-label-xs" style="margin: 0 0.25rem 0 0; align-self: center;">Shift Target:</span>
+          <button type="button" class="preset-pill active" onclick="handleStoreAdminShiftFilter('ALL', this)">All</button>
+          <button type="button" class="preset-pill" onclick="handleStoreAdminShiftFilter('MET_9H', this)">9h+ Completed</button>
+          <button type="button" class="preset-pill" onclick="handleStoreAdminShiftFilter('OVERTIME', this)">Overtime (9h 30m+)</button>
+          <button type="button" class="preset-pill" onclick="handleStoreAdminShiftFilter('UNDER_9H', this)">Under 9h</button>
+          <button type="button" class="preset-pill" onclick="handleStoreAdminShiftFilter('ON_DUTY', this)">On Duty</button>
+          <button type="button" class="preset-pill" onclick="handleStoreAdminShiftFilter('INCOMPLETE', this)">Incomplete</button>
+        </div>
+
         <div class="date-controls-row">
           <div class="date-input-group">
             <label class="ui-label-xs" for="mgr-filter-start-date">From</label>
@@ -77,6 +100,7 @@
               <option value="NAME_ASC">Staff Name (A to Z)</option>
               <option value="NAME_DESC">Staff Name (Z to A)</option>
               <option value="DURATION_DESC">Hours Worked (Longest First)</option>
+              <option value="DURATION_ASC">Hours Worked (Shortest First)</option>
             </select>
           </div>
           <div class="search-input-group" style="flex: 1; min-width: 160px;">
@@ -141,6 +165,29 @@
         </div>
       </div>
 
+    </div>
+  </div>
+
+  <!-- TAB 3: STORE LEAVES & READ-ONLY REGULARISATIONS -->
+  <div id="mgr-tab-requests" class="mgr-tab-content hidden">
+    <div class="desktop-split-layout">
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem;">
+          <div class="card-heading">Store Leave Requests</div>
+        </div>
+        <div id="mgr-leaves-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests for this store.</div>
+        </div>
+      </div>
+
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem;">
+          <div class="card-heading">Regularisation Status (Super Admin Only)</div>
+        </div>
+        <div id="mgr-regs-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests for this store.</div>
+        </div>
+      </div>
     </div>
   </div>
 

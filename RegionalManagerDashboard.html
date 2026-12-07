@@ -16,7 +16,7 @@
       </div>
     </div>
 
-    <div class="store-kpi-row" style="grid-template-columns: repeat(4, 1fr);">
+    <div class="store-kpi-row" style="grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));">
       <div class="store-kpi-tile">
         <div class="store-kpi-label">Managed Hubs</div>
         <div id="rm-kpi-hubs" class="store-kpi-value">0</div>
@@ -30,6 +30,11 @@
         <div id="rm-kpi-checkedin" class="store-kpi-value text-orange">0</div>
       </div>
       <div class="store-kpi-tile">
+        <div class="store-kpi-label">Overtime Today</div>
+        <div id="rm-kpi-ot" class="store-kpi-value" style="color: #6D28D9;">0m</div>
+        <div id="rm-kpi-ot-sub" class="kpi-sub">0 staff (9h 30m+)</div>
+      </div>
+      <div class="store-kpi-tile">
         <div class="store-kpi-label">Total Personnel</div>
         <div id="rm-kpi-totalstaff" class="store-kpi-value">0</div>
       </div>
@@ -40,6 +45,9 @@
   <div class="admin-tab-bar">
     <button type="button" id="rm-tab-btn-logs" class="admin-tab-btn active" onclick="switchRegionalManagerTab('logs')">
       Cluster Attendance
+    </button>
+    <button type="button" id="rm-tab-btn-requests" class="admin-tab-btn" onclick="switchRegionalManagerTab('requests')">
+      Leaves &amp; Requests <span id="rm-requests-badge" class="token-pill hidden">0</span>
     </button>
     <button type="button" id="rm-tab-btn-roster" class="admin-tab-btn" onclick="switchRegionalManagerTab('roster')">
       Roster Provisioning
@@ -180,6 +188,29 @@
         </div>
       </div>
 
+    </div>
+  </div>
+
+  <!-- TAB 3: CLUSTER LEAVES & READ-ONLY REGULARISATIONS -->
+  <div id="rm-tab-requests" class="rm-tab-content hidden">
+    <div class="desktop-split-layout">
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem;">
+          <div class="card-heading">Cluster Leave Requests</div>
+        </div>
+        <div id="rm-leaves-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No leave requests for your cluster.</div>
+        </div>
+      </div>
+
+      <div class="ui-card">
+        <div class="card-header-row" style="margin-bottom: 0.75rem;">
+          <div class="card-heading">Regularisation Status (Super Admin Only)</div>
+        </div>
+        <div id="rm-regs-list" class="card-list">
+          <div style="text-align: center; padding: 2rem; font-size: 0.82rem; color: var(--text-muted);">No regularisation requests for your cluster.</div>
+        </div>
+      </div>
     </div>
   </div>
 
